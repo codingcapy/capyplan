@@ -75,6 +75,7 @@ export function LeftNav() {
       <div className="px-5">Financial Plan</div>
       <div
         ref={menuRef}
+        data-testid="current-plan"
         onClick={() => setShowDropdown(!showDropdown)}
         className="border border-[#555555] rounded m-2 px-3 py-2 flex cursor-pointer hover:bg-[#202020] transition-all ease-in-out duration-300"
       >
@@ -94,7 +95,10 @@ export function LeftNav() {
         </div>
       </div>
       {showDropdown && (
-        <div className="custom-scrollbar relative bg-[#303030] rounded m-2 px-3 py-2 max-h-[175px] overflow-y-auto">
+        <div
+          data-testid="plan-list"
+          className="custom-scrollbar relative bg-[#303030] rounded m-2 px-3 py-2 max-h-[175px] overflow-y-auto"
+        >
           <div className="py-1 cursor-pointer hover:text-cyan-500 transition-all ease-in-out duration-300"></div>
           {plansLoading ? (
             <div>Loading plans...</div>
@@ -127,7 +131,7 @@ export function LeftNav() {
             Create a new financial plan
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col">
-            <label htmlFor="" className="text-left mb-2">
+            <label htmlFor="plantitle" className="text-left mb-2">
               Financial plan name
             </label>
             <input
@@ -137,6 +141,7 @@ export function LeftNav() {
               className="border border-[#909090] rounded p-1 mb-2"
               required
             />
+            <div className="text-yellow-500 text-left mb-2">{notification}</div>
             <div className="flex justify-end">
               <div
                 onClick={() => setShowCreatePlanModal(false)}

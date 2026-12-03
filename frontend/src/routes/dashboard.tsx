@@ -212,7 +212,12 @@ function Dashboard() {
         </div>
       ) : plan ? (
         <div className="md:pl-[240px]">
-          <div className="pl-5 pt-10 text-4xl font-bold">{plan.title}</div>
+          <div
+            data-testid="plan-title"
+            className="pl-5 pt-10 text-4xl font-bold"
+          >
+            {plan.title}
+          </div>
           <div className="relative pl-5 pt-5 flex items-center">
             <div className="mr-2">Currency:</div>
             <div
