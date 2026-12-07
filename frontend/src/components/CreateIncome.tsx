@@ -21,6 +21,10 @@ export function CreateIncome(props: {
     const tax = Math.round(
       parseFloat((e.target as HTMLFormElement).tax.value) * 100,
     );
+    if (!Number.isFinite(amount) || !Number.isFinite(tax)) {
+      setNotification("Amount and tax must be valid numbers");
+      return;
+    }
     createIncome(
       { planId: props.plan.planId, company, position, amount, tax },
       {
@@ -40,6 +44,7 @@ export function CreateIncome(props: {
           <input
             type="text"
             name="company"
+            aria-label="Income company"
             className="px-2 border border-[#777777] rounded"
           />
         </div>
@@ -48,6 +53,7 @@ export function CreateIncome(props: {
           <input
             type="text"
             name="position"
+            aria-label="Income position"
             className="px-2 border border-[#777777] rounded"
           />
         </div>
@@ -56,7 +62,9 @@ export function CreateIncome(props: {
           <input
             type="number"
             step="any"
+            min="0"
             name="amount"
+            aria-label="Income amount"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -66,7 +74,10 @@ export function CreateIncome(props: {
           <input
             type="number"
             step="any"
+            min="0"
+            max="100"
             name="tax"
+            aria-label="Income tax percent"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -74,13 +85,17 @@ export function CreateIncome(props: {
         <div className="w-[70px]"></div>
       </div>
       <div className="flex mt-2">
-        <div
+        <button
+          type="button"
           onClick={() => props.setCreateIncomeMode(false)}
           className="cursor-pointer py-1 px-2 mr-1 bg-[#777777] rounded"
         >
           Cancel
-        </div>
-        <button className="cursor-pointer py-1 px-2 ml-1 bg-cyan-500 rounded">
+        </button>
+        <button
+          type="submit"
+          className="cursor-pointer py-1 px-2 ml-1 bg-cyan-500 rounded"
+        >
           Create
         </button>
       </div>

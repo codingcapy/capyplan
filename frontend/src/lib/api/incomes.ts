@@ -73,7 +73,7 @@ export const useCreateIncomeMutation = (
     mutationFn: createIncome,
     onSettled: (data) => {
       queryClient.invalidateQueries({
-        queryKey: ["incomes", data?.plan.planId],
+        queryKey: ["incomes", data?.income.planId],
       });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },

@@ -25,6 +25,20 @@ import { CurrencyComponent } from "../components/CurrencyComponent";
 import { CountriesDropdown } from "../components/CountriesDropdown";
 import { YearsDropdown } from "../components/YearsDropdown";
 
+function incomeAfterTax(income: { amount: number; tax: number }) {
+  // amount is in cents, tax is in hundredths of a percent.
+  return ((income.amount / 100) * (100 - income.tax / 100)) / 100;
+}
+
+function formatMoney(currency: string, value: number) {
+  const rounded = Math.round(value * 100) / 100;
+  const formatted = Math.abs(rounded).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${rounded < 0 ? "-" : ""}${currency}${formatted}`;
+}
+
 export const Route = createFileRoute("/dashboard")({
   component: Dashboard,
 });
@@ -99,36 +113,24 @@ function Dashboard() {
 
   const { mutate: createGeneration, isPending: createGenerationPending } =
     useCreateGenerationMutation();
-  const totalIncome =
-    incomes &&
-    incomes.reduce(
-      (sum, income) =>
-        sum + ((income.amount / 100) * (100 - income.tax / 100)) / 100,
-      0,
-    );
-  const totalExpenditure =
-    expenditures &&
-    expenditures.reduce(
-      (sum, expenditure) => sum + expenditure.amount / 100,
-      0,
-    );
-  const cashflow =
-    incomes &&
-    expenditures &&
-    incomes.reduce(
-      (sum, income) =>
-        sum + ((income.amount / 100) * (100 - income.tax / 100)) / 100,
-      0,
-    ) -
-      expenditures.reduce(
-        (sum, expenditure) => sum + expenditure.amount / 100,
-        0,
-      );
-  const netWorth =
-    assets &&
-    liabilities &&
-    assets.reduce((sum, asset) => sum + asset.value / 100, 0) -
-      liabilities.reduce((sum, liability) => sum + liability.amount / 100, 0);
+  const totalIncome = (incomes ?? []).reduce(
+    (sum, income) => sum + incomeAfterTax(income),
+    0,
+  );
+  const totalExpenditure = (expenditures ?? []).reduce(
+    (sum, expenditure) => sum + expenditure.amount / 100,
+    0,
+  );
+  const cashflow = totalIncome - totalExpenditure;
+  const totalAssets = (assets ?? []).reduce(
+    (sum, asset) => sum + asset.value / 100,
+    0,
+  );
+  const totalLiabilities = (liabilities ?? []).reduce(
+    (sum, liability) => sum + liability.amount / 100,
+    0,
+  );
+  const netWorth = totalAssets - totalLiabilities;
   const [generationNotification, setGenerationNotification] = useState("");
   const [showLeftNav, setShowLeftNav] = useState(
     window.innerWidth > 639 ? true : false,
@@ -246,7 +248,11 @@ function Dashboard() {
                   <div className="w-[70px]"></div>
                 </div>
                 {incomes.map((income) => (
-                  <IncomeItem key={income.incomeId} income={income} />
+                  <IncomeItem
+                    key={income.incomeId}
+                    income={income}
+                    currency={plan.currency}
+                  />
                 ))}
                 {createIncomeMode ? (
                   <CreateIncome
@@ -261,14 +267,8 @@ function Dashboard() {
                     + Add income
                   </div>
                 )}
-                <div className="pt-5">
-                  Total income: {plan.currency}
-                  {(totalIncome &&
-                    totalIncome.toLocaleString(undefined, {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })) ||
-                    "0"}
+                <div data-testid="total-income" className="pt-5">
+                  Total income: {formatMoney(plan.currency, totalIncome)}
                 </div>
               </div>
             ) : (
@@ -304,14 +304,9 @@ function Dashboard() {
                     + Add expenditure
                   </div>
                 )}
-                <div className="pt-5">
-                  Total expenditure: {plan.currency}
-                  {(totalExpenditure &&
-                    totalExpenditure.toLocaleString(undefined, {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })) ||
-                    "0"}
+                <div data-testid="total-expenditure" className="pt-5">
+                  Total expenditure:{" "}
+                  {formatMoney(plan.currency, totalExpenditure)}
                 </div>
               </div>
             ) : (
@@ -320,14 +315,8 @@ function Dashboard() {
           </div>
           <div className="border-b border-b-[#777777] bg-[#303030] pb-5">
             <div className="pl-5">
-              <div className="pt-5 font-bold">
-                Total cashflow: {plan.currency}
-                {(cashflow &&
-                  cashflow.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })) ||
-                  "0"}
+              <div data-testid="total-cashflow" className="pt-5 font-bold">
+                Total cashflow: {formatMoney(plan.currency, cashflow)}
               </div>
             </div>
           </div>
@@ -421,14 +410,8 @@ function Dashboard() {
           </div>
           <div className="border-b border-b-[#777777] pb-5 bg-[#303030]">
             <div className="pl-5">
-              <div className="pt-5 font-bold">
-                Total net worth: {plan.currency}
-                {(netWorth &&
-                  netWorth.toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })) ||
-                  "0"}
+              <div data-testid="total-net-worth" className="pt-5 font-bold">
+                Total net worth: {formatMoney(plan.currency, netWorth)}
               </div>
             </div>
           </div>
@@ -513,12 +496,9 @@ function Dashboard() {
                 before making financial decisions.
               </div>
               <div className="py-5">
-                <ol>
+                <ol data-testid="recommendations">
                   {incomes &&
                   expenditures &&
-                  totalExpenditure &&
-                  totalIncome &&
-                  cashflow &&
                   (incomes.length > 0 || expenditures.length > 0) ? (
                     totalExpenditure > totalIncome ? (
                       <li>
@@ -548,8 +528,8 @@ function Dashboard() {
                   )}
                   {incomes &&
                   expenditures &&
-                  netWorth &&
-                  totalIncome &&
+                  assets &&
+                  liabilities &&
                   (incomes.length > 0 || expenditures.length > 0) ? (
                     netWorth < 0 ? (
                       <li className="my-2">

@@ -56,6 +56,73 @@ export async function createPlanViaApi(
     headers: { Authorization: `Bearer ${token}` },
   });
 }
+export type ApiIncome = {
+  company?: string;
+  position?: string;
+  amount: number; // cents
+  tax: number; // hundredths of a percent (2000 = 20%)
+};
+
+function authHeaders(token?: string): Record<string, string> {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function getFirstPlanIdViaApi(
+  request: APIRequestContext,
+  token: string,
+) {
+  const res = await request.get("/api/v0/plans", {
+    headers: authHeaders(token),
+  });
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  const planId = body.plans?.[0]?.planId as number | undefined;
+  expect(planId).toBeDefined();
+  return planId!;
+}
+
+export async function createIncomeViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  planId: number,
+  income: ApiIncome,
+) {
+  return request.post("/api/v0/incomes", {
+    data: { planId, company: "", position: "", ...income },
+    headers: authHeaders(token),
+  });
+}
+
+export async function getIncomesViaApi(
+  request: APIRequestContext,
+  token: string,
+  planId: number,
+) {
+  const res = await request.get(`/api/v0/incomes/${planId}`, {
+    headers: authHeaders(token),
+  });
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  return body.incomes as {
+    incomeId: number;
+    company: string;
+    position: string;
+    amount: number;
+    tax: number;
+  }[];
+}
+
+export async function createExpenditureViaApi(
+  request: APIRequestContext,
+  token: string,
+  planId: number,
+  amount: number, // cents
+) {
+  return request.post("/api/v0/expenditures", {
+    data: { planId, name: "", amount },
+    headers: authHeaders(token),
+  });
+}
 
 export async function loginViaUi(page: Page, user: TestUser) {
   await page.goto("/");

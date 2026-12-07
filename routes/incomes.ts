@@ -14,16 +14,25 @@ const deleteIncomeSchema = z.object({
   incomeId: z.number(),
 });
 
+const amountSchema = z.number().int().min(0);
+// Tax is stored in hundredths of a percent, so 0-10000 means 0%-100%.
+const taxSchema = z.number().int().min(0).max(10000);
+
 export const incomesRouter = new Hono()
   .post(
     "/",
     zValidator(
       "json",
-      createInsertSchema(incomesTable).omit({
-        incomeId: true,
-        status: true,
-        createdAt: true,
-      }),
+      createInsertSchema(incomesTable)
+        .omit({
+          incomeId: true,
+          status: true,
+          createdAt: true,
+        })
+        .extend({
+          amount: amountSchema,
+          tax: taxSchema,
+        }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
@@ -60,7 +69,7 @@ export const incomesRouter = new Hono()
           cause: incomeInsertError,
         });
       }
-      return c.json({ plan: incomeInsertResult[0] }, 200);
+      return c.json({ income: incomeInsertResult[0] }, 200);
     },
   )
   .get("/:planId", async (c) => {
@@ -130,6 +139,8 @@ export const incomesRouter = new Hono()
       "json",
       createUpdateSchema(incomesTable).omit({ incomeId: true }).extend({
         incomeId: z.number(),
+        amount: amountSchema.optional(),
+        tax: taxSchema.optional(),
       }),
     ),
     async (c) => {

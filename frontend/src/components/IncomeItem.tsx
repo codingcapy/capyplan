@@ -7,7 +7,7 @@ import {
   useUpdateIncomeMutation,
 } from "../lib/api/incomes";
 
-export function IncomeItem(props: { income: Income }) {
+export function IncomeItem(props: { income: Income; currency: string }) {
   const [editMode, setEditMode] = useState(false);
   const [companyContent, setCompanyContent] = useState(props.income.company);
   const [positionContent, setPositionContent] = useState(props.income.position);
@@ -104,17 +104,23 @@ export function IncomeItem(props: { income: Income }) {
           <div>{notification}</div>
         </form>
       ) : (
-        <div key={props.income.incomeId} className="flex justify-between my-2">
-          <div className="w-[25%]">{props.income.company}</div>
-          <div className="w-[25%]">{props.income.position}</div>
-          <div className="w-[25%]">
-            $
+        <div data-testid="income-item" className="flex justify-between my-2">
+          <div data-testid="income-company" className="w-[25%]">
+            {props.income.company}
+          </div>
+          <div data-testid="income-position" className="w-[25%]">
+            {props.income.position}
+          </div>
+          <div data-testid="income-amount" className="w-[25%]">
+            {props.currency}
             {(props.income.amount / 100).toLocaleString(undefined, {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })}
           </div>
-          <div className="w-[25%]">{props.income.tax / 100}%</div>
+          <div data-testid="income-tax" className="w-[25%]">
+            {props.income.tax / 100}%
+          </div>
           <MdModeEditOutline
             size={20}
             onClick={() => setEditMode(true)}
