@@ -166,7 +166,7 @@ export const useDeleteIncomeMutation = (
   });
 };
 
-async function UpdateIncome(args: UpdateIncomeArgs) {
+async function updateIncome(args: UpdateIncomeArgs) {
   const token = getSession();
   const res = await client.api.v0.incomes.update.$post(
     { json: args },
@@ -204,7 +204,7 @@ export const useUpdateIncomeMutation = (
 ) => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: UpdateIncome,
+    mutationFn: updateIncome,
     onSettled: (data) => {
       queryClient.invalidateQueries({
         queryKey: ["incomes", data?.income.planId],

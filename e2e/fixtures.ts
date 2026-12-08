@@ -112,6 +112,22 @@ export async function getIncomesViaApi(
   }[];
 }
 
+export type ApiIncomeUpdate = { incomeId: number } & Partial<ApiIncome> & {
+    company?: string;
+    position?: string;
+  };
+
+export async function updateIncomeViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  update: ApiIncomeUpdate,
+) {
+  return request.post("/api/v0/incomes/update", {
+    data: update,
+    headers: authHeaders(token),
+  });
+}
+
 export async function createExpenditureViaApi(
   request: APIRequestContext,
   token: string,

@@ -10,8 +10,10 @@ import { and, count, eq, getTableColumns } from "drizzle-orm";
 import z from "zod";
 import { plans as plansTable } from "../schemas/plans";
 
+const incomeIdSchema = z.number().int();
+
 const deleteIncomeSchema = z.object({
-  incomeId: z.number(),
+  incomeId: incomeIdSchema,
 });
 
 const amountSchema = z.number().int().min(0);
@@ -138,7 +140,7 @@ export const incomesRouter = new Hono()
     zValidator(
       "json",
       createUpdateSchema(incomesTable).omit({ incomeId: true }).extend({
-        incomeId: z.number(),
+        incomeId: incomeIdSchema,
         amount: amountSchema.optional(),
         tax: taxSchema.optional(),
       }),
@@ -146,6 +148,14 @@ export const incomesRouter = new Hono()
     async (c) => {
       const decodedUser = requireUser(c);
       const updateValues = c.req.valid("json");
+      if (
+        updateValues.company === undefined &&
+        updateValues.position === undefined &&
+        updateValues.amount === undefined &&
+        updateValues.tax === undefined
+      ) {
+        throw new HTTPException(400, { message: "No fields to update" });
+      }
       const { result: ownershipCheck, error: ownershipCheckError } =
         await mightFail(
           db
