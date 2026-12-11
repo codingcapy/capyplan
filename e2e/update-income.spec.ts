@@ -12,6 +12,7 @@ import {
   updateIncomeViaApi,
   type ApiIncome,
   type TestUser,
+  seedIncomesAndLogin,
 } from "./fixtures";
 
 // The server's HTTPException responses are plain text, so the client can't
@@ -68,25 +69,6 @@ async function cancelEdit(page: Page) {
   await page
     .getByRole("button", { name: "Cancel editing income", exact: true })
     .click();
-}
-
-// Seeds incomes into the user's original plan through the API, then logs in
-// through the UI so the dashboard loads with them.
-async function seedIncomesAndLogin(
-  page: Page,
-  request: APIRequestContext,
-  user: TestUser,
-  incomes: ApiIncome[],
-) {
-  const token = await loginViaApi(request, user);
-  const planId = await getFirstPlanIdViaApi(request, token);
-  for (const income of incomes) {
-    const res = await createIncomeViaApi(request, token, planId, income);
-    expect(res.status()).toBe(200);
-  }
-  await loginViaUi(page, user);
-  await expect(incomeRows(page)).toHaveCount(incomes.length);
-  return { token, planId };
 }
 
 test.describe("edit income", () => {

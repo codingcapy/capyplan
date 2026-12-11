@@ -128,6 +128,17 @@ export async function updateIncomeViaApi(
   });
 }
 
+export async function deleteIncomeViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  incomeId: unknown,
+) {
+  return request.post("/api/v0/incomes/delete", {
+    data: { incomeId },
+    headers: authHeaders(token),
+  });
+}
+
 export async function createExpenditureViaApi(
   request: APIRequestContext,
   token: string,
@@ -147,6 +158,25 @@ export async function loginViaUi(page: Page, user: TestUser) {
   await page.getByRole("button", { name: "LOGIN" }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByText(user.username, { exact: true })).toBeVisible();
+}
+
+// Seeds incomes into the user's original plan through the API, then logs in
+// through the UI so the dashboard loads with them.
+export async function seedIncomesAndLogin(
+  page: Page,
+  request: APIRequestContext,
+  user: TestUser,
+  incomes: ApiIncome[],
+) {
+  const token = await loginViaApi(request, user);
+  const planId = await getFirstPlanIdViaApi(request, token);
+  for (const income of incomes) {
+    const res = await createIncomeViaApi(request, token, planId, income);
+    expect(res.status()).toBe(200);
+  }
+  await loginViaUi(page, user);
+  await expect(page.getByTestId("income-item")).toHaveCount(incomes.length);
+  return { token, planId };
 }
 
 export const test = base.extend<{

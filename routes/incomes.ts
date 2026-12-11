@@ -10,7 +10,8 @@ import { and, count, eq, getTableColumns } from "drizzle-orm";
 import z from "zod";
 import { plans as plansTable } from "../schemas/plans";
 
-const incomeIdSchema = z.number().int();
+// Postgres integer columns are 32-bit, so anything larger would 500 in the DB.
+const incomeIdSchema = z.number().int().min(1).max(2147483647);
 
 const deleteIncomeSchema = z.object({
   incomeId: incomeIdSchema,

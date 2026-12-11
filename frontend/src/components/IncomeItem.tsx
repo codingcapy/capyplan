@@ -59,7 +59,11 @@ export function IncomeItem(props: { income: Income; currency: string }) {
 
   function handleSubmitDeleteIncome() {
     if (deleteIncomePending) return;
-    deleteIncome({ incomeId: props.income.incomeId });
+    setNotification("");
+    deleteIncome(
+      { incomeId: props.income.incomeId },
+      { onError: (error) => setNotification(error.message) },
+    );
   }
 
   return (
@@ -175,6 +179,9 @@ export function IncomeItem(props: { income: Income; currency: string }) {
             <FaTrashCan size={20} />
           </button>
         </div>
+      )}
+      {!editMode && notification && (
+        <div data-testid="income-notification">{notification}</div>
       )}
     </div>
   );
