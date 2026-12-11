@@ -5,65 +5,87 @@ import { expenditures as expendituresTable } from "../schemas/expenditures";
 import { assertIsParsableInt, requireUser } from "./plans";
 import { mightFail } from "might-fail";
 import { db } from "../db";
-import { and, count, eq, getTableColumns } from "drizzle-orm";
+import { and, count, eq, getTableColumns, inArray } from "drizzle-orm";
 import { plans as plansTable } from "../schemas/plans";
 import { HTTPException } from "hono/http-exception";
 import z from "zod";
 
+// Postgres serial columns are 32-bit, so anything larger would 500 in the DB.
+const expenditureIdSchema = z.number().int().min(1).max(2147483647);
+
 const deleteExpenditureSchema = z.object({
-  expenditureId: z.number(),
+  expenditureId: expenditureIdSchema,
 });
+
+// Cents. The column is a bigint read back as a JS number, so stay within
+// safe integers.
+const amountSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+// Subquery of the plans that belong to a user, used to scope writes.
+const ownedPlanIds = (userId: string) =>
+  db
+    .select({ planId: plansTable.planId })
+    .from(plansTable)
+    .where(eq(plansTable.userId, userId));
 
 export const expendituresRouter = new Hono()
   .post(
     "/",
     zValidator(
       "json",
-      createInsertSchema(expendituresTable).omit({
-        expenditureId: true,
-        status: true,
-        createdAt: true,
-      }),
+      createInsertSchema(expendituresTable)
+        .omit({
+          expenditureId: true,
+          status: true,
+          createdAt: true,
+        })
+        .extend({ amount: amountSchema }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const insertValues = c.req.valid("json");
-      const { result: planCheck, error: planCheckError } = await mightFail(
-        db
-          .select({ expenditureCount: count(expendituresTable.expenditureId) })
-          .from(plansTable)
-          .leftJoin(
-            expendituresTable,
-            eq(expendituresTable.planId, plansTable.planId),
-          )
-          .where(
-            and(
-              eq(plansTable.planId, insertValues.planId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
-          )
-          .groupBy(plansTable.planId),
+      // Locking the plan row serializes concurrent creates for the same plan,
+      // so the count check below can't be raced past the limit.
+      const { result, error } = await mightFail(
+        db.transaction(async (tx) => {
+          const [plan] = await tx
+            .select({ planId: plansTable.planId })
+            .from(plansTable)
+            .where(
+              and(
+                eq(plansTable.planId, insertValues.planId),
+                eq(plansTable.userId, decodedUser.id),
+              ),
+            )
+            .for("update");
+          if (!plan) return { kind: "unauthorized" as const };
+          const [countRow] = await tx
+            .select({ n: count() })
+            .from(expendituresTable)
+            .where(eq(expendituresTable.planId, plan.planId));
+          if ((countRow?.n ?? 0) >= 20) return { kind: "limit" as const };
+          const [expenditure] = await tx
+            .insert(expendituresTable)
+            .values(insertValues)
+            .returning();
+          if (!expenditure) throw new Error("Insert returned no row");
+          return { kind: "ok" as const, expenditure };
+        }),
       );
-      if (planCheckError)
-        throw new HTTPException(500, { message: "Plan lookup failed" });
-      if (planCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      if ((planCheck[0]?.expenditureCount ?? 0) >= 20)
-        throw new HTTPException(400, {
-          message: "Expenditure limit of 20 reached for this plan",
-        });
-      const { error: expenditureInsertError, result: expenditureInsertResult } =
-        await mightFail(
-          db.insert(expendituresTable).values(insertValues).returning(),
-        );
-      if (expenditureInsertError) {
+      if (error) {
         console.log("Error while creating expenditure");
         throw new HTTPException(500, {
           message: "Error while creating expenditure",
-          cause: expenditureInsertError,
+          cause: error,
         });
       }
-      return c.json({ expenditure: expenditureInsertResult[0] }, 200);
+      if (result.kind === "unauthorized")
+        throw new HTTPException(401, { message: "Unauthorized" });
+      if (result.kind === "limit")
+        throw new HTTPException(400, {
+          message: "Expenditure limit of 20 reached for this plan",
+        });
+      return c.json({ expenditure: result.expenditure }, 200);
     },
   )
   .get("/:planId", async (c) => {
@@ -93,44 +115,29 @@ export const expendituresRouter = new Hono()
   })
   .post("/delete", zValidator("json", deleteExpenditureSchema), async (c) => {
     const decodedUser = requireUser(c);
-    const deleteValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
-          .select()
-          .from(expendituresTable)
-          .innerJoin(
-            plansTable,
-            eq(expendituresTable.planId, plansTable.planId),
-          )
-          .where(
-            and(
-              eq(expendituresTable.expenditureId, deleteValues.expenditureId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
+    const { expenditureId } = c.req.valid("json");
+    const { error, result } = await mightFail(
+      db
+        .delete(expendituresTable)
+        .where(
+          and(
+            eq(expendituresTable.expenditureId, expenditureId),
+            inArray(expendituresTable.planId, ownedPlanIds(decodedUser.id)),
           ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const { error: expenditureDeleteError, result: expenditureDeleteResult } =
-      await mightFail(
-        db
-          .delete(expendituresTable)
-          .where(
-            eq(expendituresTable.expenditureId, deleteValues.expenditureId),
-          )
-          .returning(),
-      );
-    if (expenditureDeleteError) {
+        )
+        .returning(),
+    );
+    if (error) {
       console.log("Error while deleting expenditure");
       throw new HTTPException(500, {
         message: "Error while deleting expenditure",
-        cause: expenditureDeleteError,
+        cause: error,
       });
     }
-    return c.json({ expenditure: expenditureDeleteResult[0] }, 200);
+    // Unknown id or someone else's row: ownership can't be established.
+    if (result.length === 0)
+      throw new HTTPException(401, { message: "Unauthorized" });
+    return c.json({ expenditure: result[0] }, 200);
   })
   .post(
     "/update",
@@ -139,52 +146,43 @@ export const expendituresRouter = new Hono()
       createUpdateSchema(expendituresTable)
         .omit({ expenditureId: true })
         .extend({
-          expenditureId: z.number(),
+          expenditureId: expenditureIdSchema,
+          amount: amountSchema.optional(),
         }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(expendituresTable)
-            .innerJoin(
-              plansTable,
-              eq(expendituresTable.planId, plansTable.planId),
-            )
-            .where(
-              and(
-                eq(expendituresTable.expenditureId, updateValues.expenditureId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
-            ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: expenditureUpdateError, result: expenditureUpdateResult } =
-        await mightFail(
-          db
-            .update(expendituresTable)
-            .set({
-              name: updateValues.name,
-              amount: updateValues.amount,
-            })
-            .where(
+      if (
+        updateValues.name === undefined &&
+        updateValues.amount === undefined
+      ) {
+        throw new HTTPException(400, { message: "No fields to update" });
+      }
+      const { error, result } = await mightFail(
+        db
+          .update(expendituresTable)
+          .set({
+            name: updateValues.name,
+            amount: updateValues.amount,
+          })
+          .where(
+            and(
               eq(expendituresTable.expenditureId, updateValues.expenditureId),
-            )
-            .returning(),
-        );
-      if (expenditureUpdateError) {
+              inArray(expendituresTable.planId, ownedPlanIds(decodedUser.id)),
+            ),
+          )
+          .returning(),
+      );
+      if (error) {
         console.log("Error while updating expenditure");
         throw new HTTPException(500, {
           message: "Error while updating expenditure",
-          cause: expenditureUpdateError,
+          cause: error,
         });
       }
-      return c.json({ expenditure: expenditureUpdateResult[0] }, 200);
+      if (result.length === 0)
+        throw new HTTPException(401, { message: "Unauthorized" });
+      return c.json({ expenditure: result[0] }, 200);
     },
   );

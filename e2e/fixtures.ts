@@ -139,14 +139,63 @@ export async function deleteIncomeViaApi(
   });
 }
 
+export type ApiExpenditure = {
+  name?: string;
+  amount: number; // cents
+};
+
 export async function createExpenditureViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  planId: number,
+  amount: number, // cents
+  name = "",
+) {
+  return request.post("/api/v0/expenditures", {
+    data: { planId, name, amount },
+    headers: authHeaders(token),
+  });
+}
+
+export async function getExpendituresViaApi(
   request: APIRequestContext,
   token: string,
   planId: number,
-  amount: number, // cents
 ) {
-  return request.post("/api/v0/expenditures", {
-    data: { planId, name: "", amount },
+  const res = await request.get(`/api/v0/expenditures/${planId}`, {
+    headers: authHeaders(token),
+  });
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  return body.expenditures as {
+    expenditureId: number;
+    name: string;
+    amount: number;
+  }[];
+}
+
+export type ApiExpenditureUpdate = {
+  expenditureId: number;
+} & Partial<ApiExpenditure>;
+
+export async function updateExpenditureViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  update: ApiExpenditureUpdate,
+) {
+  return request.post("/api/v0/expenditures/update", {
+    data: update,
+    headers: authHeaders(token),
+  });
+}
+
+export async function deleteExpenditureViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  expenditureId: unknown,
+) {
+  return request.post("/api/v0/expenditures/delete", {
+    data: { expenditureId },
     headers: authHeaders(token),
   });
 }
@@ -176,6 +225,38 @@ export async function seedIncomesAndLogin(
   }
   await loginViaUi(page, user);
   await expect(page.getByTestId("income-item")).toHaveCount(incomes.length);
+  return { token, planId };
+}
+
+// Seeds expenditures (and optionally incomes) into the user's original plan
+// through the API, then logs in through the UI so the dashboard loads with them.
+export async function seedExpendituresAndLogin(
+  page: Page,
+  request: APIRequestContext,
+  user: TestUser,
+  expenditures: ApiExpenditure[],
+  incomes: ApiIncome[] = [],
+) {
+  const token = await loginViaApi(request, user);
+  const planId = await getFirstPlanIdViaApi(request, token);
+  for (const income of incomes) {
+    const res = await createIncomeViaApi(request, token, planId, income);
+    expect(res.status()).toBe(200);
+  }
+  for (const e of expenditures) {
+    const res = await createExpenditureViaApi(
+      request,
+      token,
+      planId,
+      e.amount,
+      e.name ?? "",
+    );
+    expect(res.status()).toBe(200);
+  }
+  await loginViaUi(page, user);
+  await expect(page.getByTestId("expenditure-item")).toHaveCount(
+    expenditures.length,
+  );
   return { token, planId };
 }
 

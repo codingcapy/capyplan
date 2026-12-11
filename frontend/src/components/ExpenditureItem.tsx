@@ -7,11 +7,14 @@ import {
   useUpdateExpenditureMutation,
 } from "../lib/api/expenditures";
 
-export function ExpenditureItem(props: { expenditure: Expenditure }) {
+export function ExpenditureItem(props: {
+  expenditure: Expenditure;
+  currency: string;
+}) {
   const [editMode, setEditMode] = useState(false);
   const [nameContent, setNameContent] = useState(props.expenditure.name);
   const [amountContent, setAmountContent] = useState(
-    props.expenditure.amount / 100,
+    String(props.expenditure.amount / 100),
   );
   const { mutate: deleteExpenditure, isPending: deleteExpenditurePending } =
     useDeleteExpenditureMutation();
@@ -19,37 +22,61 @@ export function ExpenditureItem(props: { expenditure: Expenditure }) {
     useUpdateExpenditureMutation();
   const [notification, setNotification] = useState("");
 
+  function handleStartEdit() {
+    setNameContent(props.expenditure.name);
+    setAmountContent(String(props.expenditure.amount / 100));
+    setNotification("");
+    setEditMode(true);
+  }
+
   function handleSubmitEditExpenditure(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (updateExpenditurePending) return;
+    const amount = Math.round(parseFloat(amountContent) * 100);
+    if (!Number.isFinite(amount)) {
+      setNotification("Amount must be a valid number");
+      return;
+    }
     updateExpenditure(
       {
         expenditureId: props.expenditure.expenditureId,
         name: nameContent,
-        amount: Math.round(amountContent * 100),
+        amount,
       },
       {
-        onSuccess: () => setEditMode(false),
-        onError: (errorMessage) => setNotification(errorMessage.toString()),
+        onSuccess: () => {
+          setNotification("");
+          setEditMode(false);
+        },
+        onError: (error) => setNotification(error.message),
       },
     );
   }
 
   function handleSubmitDeleteExpenditure() {
     if (deleteExpenditurePending) return;
-    deleteExpenditure({ expenditureId: props.expenditure.expenditureId });
+    setNotification("");
+    deleteExpenditure(
+      { expenditureId: props.expenditure.expenditureId },
+      { onError: (error) => setNotification(error.message) },
+    );
   }
 
   return (
     <div>
       {editMode ? (
-        <form onSubmit={handleSubmitEditExpenditure} className="my-2">
+        <form
+          data-testid="expenditure-edit-form"
+          onSubmit={handleSubmitEditExpenditure}
+          className="my-2"
+        >
           <div className="flex flex-col xl:flex-row xl:justify-between gap-2">
             <div className="xl:w-[50%]">
               <div className="xl:hidden w-[100px] inline-block">Name:</div>
               <input
                 type="text"
-                name="expenditurename"
+                name="name"
+                aria-label="Edit expenditure name"
                 value={nameContent}
                 onChange={(e) => setNameContent(e.target.value)}
                 className="px-2 border border-[#777777] rounded"
@@ -60,49 +87,68 @@ export function ExpenditureItem(props: { expenditure: Expenditure }) {
               <input
                 type="number"
                 step="any"
-                name="expenditureamount"
+                min="0"
+                name="amount"
+                aria-label="Edit expenditure amount"
                 value={amountContent}
-                onChange={(e) => setAmountContent(e.target.valueAsNumber)}
+                onChange={(e) => setAmountContent(e.target.value)}
                 required
                 className="px-2 border border-[#777777] rounded"
               />
             </div>
-            <button className="w-[35px] cursor-pointer text-green-500 flex items-center justify-center">
+            <button
+              type="submit"
+              aria-label="Save expenditure"
+              className="w-[35px] cursor-pointer text-green-500 flex items-center justify-center"
+            >
               <FaCheck />
             </button>
-            <div
+            <button
+              type="button"
+              aria-label="Cancel editing expenditure"
               onClick={() => setEditMode(false)}
               className="w-[35px] cursor-pointer text-red-500 flex items-center justify-center"
             >
               <FaXmark />
-            </div>
+            </button>
           </div>
           <div>{notification}</div>
         </form>
       ) : (
         <div
-          key={props.expenditure.expenditureId}
+          data-testid="expenditure-item"
           className="flex justify-between my-2"
         >
-          <div className="w-[50%]">{props.expenditure.name}</div>
-          <div className="w-[50%]">
-            $
+          <div data-testid="expenditure-name" className="w-[50%]">
+            {props.expenditure.name}
+          </div>
+          <div data-testid="expenditure-amount" className="w-[50%]">
+            {props.currency}
             {(props.expenditure.amount / 100).toLocaleString(undefined, {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })}
           </div>
-          <MdModeEditOutline
-            onClick={() => setEditMode(true)}
-            size={20}
-            className="w-8.75 cursor-pointer"
-          />
-          <FaTrashCan
+          <button
+            type="button"
+            aria-label="Edit expenditure"
+            onClick={handleStartEdit}
+            className="w-[35px] cursor-pointer flex items-center justify-center"
+          >
+            <MdModeEditOutline size={20} />
+          </button>
+          <button
+            type="button"
+            aria-label="Delete expenditure"
             onClick={handleSubmitDeleteExpenditure}
-            size={20}
-            className="text-red-400 w-8.75 cursor-pointer"
-          />
+            className="text-red-400 w-[35px] cursor-pointer flex items-center justify-center"
+          >
+            <FaTrashCan size={20} />
+          </button>
         </div>
+      )}
+      {!editMode && notification && (
+        <div data-testid="expenditure-notification">{notification}</div>
       )}
     </div>
   );

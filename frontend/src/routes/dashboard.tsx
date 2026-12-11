@@ -289,7 +289,11 @@ function Dashboard() {
                   <div className="w-17.5"></div>
                 </div>
                 {expenditures.map((e) => (
-                  <ExpenditureItem key={e.expenditureId} expenditure={e} />
+                  <ExpenditureItem
+                    key={e.expenditureId}
+                    expenditure={e}
+                    currency={plan.currency}
+                  />
                 ))}
                 {createExpenditureMode ? (
                   <CreateExpenditure
@@ -351,13 +355,7 @@ function Dashboard() {
                   </div>
                 )}
                 <div className="pt-5">
-                  Total assets: {plan.currency}
-                  {assets
-                    .reduce((sum, asset) => sum + asset.value / 100, 0)
-                    .toLocaleString(undefined, {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                  Total assets: {formatMoney(plan.currency, totalAssets)}
                 </div>
               </div>
             ) : (
@@ -395,13 +393,8 @@ function Dashboard() {
                   </div>
                 )}
                 <div className="pt-5">
-                  Total liabilities: {plan.currency}
-                  {liabilities
-                    .reduce((sum, liability) => sum + liability.amount / 100, 0)
-                    .toLocaleString(undefined, {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                  Total liabilities:{" "}
+                  {formatMoney(plan.currency, totalLiabilities)}
                 </div>
               </div>
             ) : (

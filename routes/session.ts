@@ -6,7 +6,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { db } from "../db";
 import { refreshTokens as refreshTokensTable } from "../schemas/refreshTokens";
 
-export const REFRESH_COOKIE = "refresh_token";
+export const REFRESH_COOKIE = "capyplan_refresh_token";
 export const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const COOKIE_PATH = "/api/v0/user";
 const isProd = process.env.NODE_ENV === "production";
