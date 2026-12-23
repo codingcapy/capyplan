@@ -2,65 +2,85 @@ import { zValidator } from "@hono/zod-validator";
 import { createInsertSchema, createUpdateSchema } from "drizzle-zod";
 import { Hono } from "hono";
 import { assets as assetsTable } from "../schemas/assets";
-import { assertIsParsableInt, requireUser } from "./plans";
+import { assertIsParsableInt, ownedPlanIds, requireUser } from "./plans";
 import { mightFail } from "might-fail";
 import { db } from "../db";
 import { plans as plansTable } from "../schemas/plans";
-import { and, count, eq, getTableColumns } from "drizzle-orm";
+import { and, count, eq, getTableColumns, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import z from "zod";
 
+// Postgres serial columns are 32-bit, so anything larger would 500 in the DB.
+const assetIdSchema = z.number().int().min(1).max(2147483647);
+
 const deleteAssetSchema = z.object({
-  assetId: z.number(),
+  assetId: assetIdSchema,
 });
+
+// Cents. The column is a bigint read back as a JS number, so stay within
+// safe integers.
+const valueSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+// Hundredths of a percent: -10000 is -100%. The column is a 32-bit integer.
+const roiSchema = z.number().int().min(-10000).max(2147483647);
 
 export const assetsRouter = new Hono()
   .post(
     "/",
     zValidator(
       "json",
-      createInsertSchema(assetsTable).omit({
-        assetId: true,
-        status: true,
-        createdAt: true,
-      }),
+      createInsertSchema(assetsTable)
+        .omit({
+          assetId: true,
+          status: true,
+          createdAt: true,
+        })
+        .extend({ value: valueSchema, roi: roiSchema }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const insertValues = c.req.valid("json");
-      const { result: planCheck, error: planCheckError } = await mightFail(
-        db
-          .select({ assetCount: count(assetsTable.assetId) })
-          .from(plansTable)
-          .leftJoin(assetsTable, eq(assetsTable.planId, plansTable.planId))
-          .where(
-            and(
-              eq(plansTable.planId, insertValues.planId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
-          )
-          .groupBy(plansTable.planId),
+      // Locking the plan row serializes concurrent creates for the same plan,
+      // so the count check below can't be raced past the limit.
+      const { result, error } = await mightFail(
+        db.transaction(async (tx) => {
+          const [plan] = await tx
+            .select({ planId: plansTable.planId })
+            .from(plansTable)
+            .where(
+              and(
+                eq(plansTable.planId, insertValues.planId),
+                eq(plansTable.userId, decodedUser.id),
+              ),
+            )
+            .for("update");
+          if (!plan) return { kind: "unauthorized" as const };
+          const [countRow] = await tx
+            .select({ n: count() })
+            .from(assetsTable)
+            .where(eq(assetsTable.planId, plan.planId));
+          if ((countRow?.n ?? 0) >= 20) return { kind: "limit" as const };
+          const [asset] = await tx
+            .insert(assetsTable)
+            .values(insertValues)
+            .returning();
+          if (!asset) throw new Error("Insert returned no row");
+          return { kind: "ok" as const, asset };
+        }),
       );
-      if (planCheckError)
-        throw new HTTPException(500, { message: "Plan lookup failed" });
-      if (planCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      if ((planCheck[0]?.assetCount ?? 0) >= 20)
-        throw new HTTPException(400, {
-          message: "Asset limit of 20 reached for this plan",
-        });
-      const { error: assetInsertError, result: assetInsertResult } =
-        await mightFail(
-          db.insert(assetsTable).values(insertValues).returning(),
-        );
-      if (assetInsertError) {
+      if (error) {
         console.log("Error while creating asset");
         throw new HTTPException(500, {
           message: "Error while creating asset",
-          cause: assetInsertError,
+          cause: error,
         });
       }
-      return c.json({ asset: assetInsertResult[0] }, 200);
+      if (result.kind === "unauthorized")
+        throw new HTTPException(401, { message: "Unauthorized" });
+      if (result.kind === "limit")
+        throw new HTTPException(400, {
+          message: "Asset limit of 20 reached for this plan",
+        });
+      return c.json({ asset: result.asset }, 200);
     },
   )
   .get("/:planId", async (c) => {
@@ -90,87 +110,75 @@ export const assetsRouter = new Hono()
   })
   .post("/delete", zValidator("json", deleteAssetSchema), async (c) => {
     const decodedUser = requireUser(c);
-    const deleteValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
-          .select()
-          .from(assetsTable)
-          .innerJoin(plansTable, eq(assetsTable.planId, plansTable.planId))
-          .where(
-            and(
-              eq(assetsTable.assetId, deleteValues.assetId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
+    const { assetId } = c.req.valid("json");
+    const { error, result } = await mightFail(
+      db
+        .delete(assetsTable)
+        .where(
+          and(
+            eq(assetsTable.assetId, assetId),
+            inArray(assetsTable.planId, ownedPlanIds(decodedUser.id)),
           ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const { error: assetDeleteError, result: assetDeleteResult } =
-      await mightFail(
-        db
-          .delete(assetsTable)
-          .where(eq(assetsTable.assetId, deleteValues.assetId))
-          .returning(),
-      );
-    if (assetDeleteError) {
+        )
+        .returning(),
+    );
+    if (error) {
       console.log("Error while deleting asset");
       throw new HTTPException(500, {
         message: "Error while deleting asset",
-        cause: assetDeleteError,
+        cause: error,
       });
     }
-    return c.json({ asset: assetDeleteResult[0] }, 200);
+    // Unknown id or someone else's row: ownership can't be established.
+    if (result.length === 0)
+      throw new HTTPException(401, { message: "Unauthorized" });
+    return c.json({ asset: result[0] }, 200);
   })
   .post(
     "/update",
     zValidator(
       "json",
       createUpdateSchema(assetsTable).omit({ assetId: true }).extend({
-        assetId: z.number(),
+        assetId: assetIdSchema,
+        value: valueSchema.optional(),
+        roi: roiSchema.optional(),
       }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(assetsTable)
-            .innerJoin(plansTable, eq(assetsTable.planId, plansTable.planId))
-            .where(
-              and(
-                eq(assetsTable.assetId, updateValues.assetId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
+      if (
+        updateValues.name === undefined &&
+        updateValues.value === undefined &&
+        updateValues.roi === undefined
+      ) {
+        throw new HTTPException(400, { message: "No fields to update" });
+      }
+      const { error, result } = await mightFail(
+        db
+          .update(assetsTable)
+          .set({
+            name: updateValues.name,
+            value: updateValues.value,
+            roi: updateValues.roi,
+          })
+          .where(
+            and(
+              eq(assetsTable.assetId, updateValues.assetId),
+              inArray(assetsTable.planId, ownedPlanIds(decodedUser.id)),
             ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: assetUpdateError, result: assetUpdateResult } =
-        await mightFail(
-          db
-            .update(assetsTable)
-            .set({
-              name: updateValues.name,
-              value: updateValues.value,
-              roi: updateValues.roi,
-            })
-            .where(eq(assetsTable.assetId, updateValues.assetId))
-            .returning(),
-        );
-      if (assetUpdateError) {
+          )
+          .returning(),
+      );
+      if (error) {
         console.log("Error while updating asset");
         throw new HTTPException(500, {
           message: "Error while updating asset",
-          cause: assetUpdateError,
+          cause: error,
         });
       }
-      return c.json({ asset: assetUpdateResult[0] }, 200);
+      if (result.length === 0)
+        throw new HTTPException(401, { message: "Unauthorized" });
+      return c.json({ asset: result[0] }, 200);
     },
   );

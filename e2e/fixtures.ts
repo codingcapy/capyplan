@@ -200,6 +200,66 @@ export async function deleteExpenditureViaApi(
   });
 }
 
+export type ApiAsset = {
+  name?: string;
+  value: number; // cents
+  roi: number; // hundredths of a percent (1250 = 12.5%)
+};
+
+export async function createAssetViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  planId: number,
+  asset: ApiAsset,
+) {
+  return request.post("/api/v0/assets", {
+    data: { planId, name: "", ...asset },
+    headers: authHeaders(token),
+  });
+}
+
+export async function getAssetsViaApi(
+  request: APIRequestContext,
+  token: string,
+  planId: number,
+) {
+  const res = await request.get(`/api/v0/assets/${planId}`, {
+    headers: authHeaders(token),
+  });
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  return body.assets as {
+    assetId: number;
+    name: string;
+    value: number;
+    roi: number;
+  }[];
+}
+
+export type ApiAssetUpdate = { assetId: number } & Partial<ApiAsset>;
+
+export async function updateAssetViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  update: ApiAssetUpdate,
+) {
+  return request.post("/api/v0/assets/update", {
+    data: update,
+    headers: authHeaders(token),
+  });
+}
+
+export async function deleteAssetViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  assetId: unknown,
+) {
+  return request.post("/api/v0/assets/delete", {
+    data: { assetId },
+    headers: authHeaders(token),
+  });
+}
+
 export async function loginViaUi(page: Page, user: TestUser) {
   await page.goto("/");
   await page.getByPlaceholder("email").fill(user.email);
@@ -257,6 +317,30 @@ export async function seedExpendituresAndLogin(
   await expect(page.getByTestId("expenditure-item")).toHaveCount(
     expenditures.length,
   );
+  return { token, planId };
+}
+
+// Seeds assets (and optionally incomes) into the user's original plan through
+// the API, then logs in through the UI so the dashboard loads with them.
+export async function seedAssetsAndLogin(
+  page: Page,
+  request: APIRequestContext,
+  user: TestUser,
+  assets: ApiAsset[],
+  incomes: ApiIncome[] = [],
+) {
+  const token = await loginViaApi(request, user);
+  const planId = await getFirstPlanIdViaApi(request, token);
+  for (const income of incomes) {
+    const res = await createIncomeViaApi(request, token, planId, income);
+    expect(res.status()).toBe(200);
+  }
+  for (const asset of assets) {
+    const res = await createAssetViaApi(request, token, planId, asset);
+    expect(res.status()).toBe(200);
+  }
+  await loginViaUi(page, user);
+  await expect(page.getByTestId("asset-item")).toHaveCount(assets.length);
   return { token, planId };
 }
 

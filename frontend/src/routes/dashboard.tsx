@@ -335,11 +335,15 @@ function Dashboard() {
                 <div className="flex justify-between my-2">
                   <div className="w-[33%]">Name</div>
                   <div className="w-[33%]">Value</div>
-                  <div className="w-[33%]">Return on invesment %</div>
+                  <div className="w-[33%]">Return on investment %</div>
                   <div className="w-17.5"></div>
                 </div>
                 {assets.map((a) => (
-                  <AssetItem key={a.assetId} asset={a} />
+                  <AssetItem
+                    key={a.assetId}
+                    asset={a}
+                    currency={plan.currency}
+                  />
                 ))}
                 {createAssetMode ? (
                   <CreateAsset
@@ -354,7 +358,7 @@ function Dashboard() {
                     + Add asset
                   </div>
                 )}
-                <div className="pt-5">
+                <div data-testid="total-assets" className="pt-5">
                   Total assets: {formatMoney(plan.currency, totalAssets)}
                 </div>
               </div>

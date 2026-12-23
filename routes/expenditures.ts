@@ -2,7 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { createInsertSchema, createUpdateSchema } from "drizzle-zod";
 import { Hono } from "hono";
 import { expenditures as expendituresTable } from "../schemas/expenditures";
-import { assertIsParsableInt, requireUser } from "./plans";
+import { assertIsParsableInt, ownedPlanIds, requireUser } from "./plans";
 import { mightFail } from "might-fail";
 import { db } from "../db";
 import { and, count, eq, getTableColumns, inArray } from "drizzle-orm";
@@ -20,13 +20,6 @@ const deleteExpenditureSchema = z.object({
 // Cents. The column is a bigint read back as a JS number, so stay within
 // safe integers.
 const amountSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-
-// Subquery of the plans that belong to a user, used to scope writes.
-const ownedPlanIds = (userId: string) =>
-  db
-    .select({ planId: plansTable.planId })
-    .from(plansTable)
-    .where(eq(plansTable.userId, userId));
 
 export const expendituresRouter = new Hono()
   .post(

@@ -75,6 +75,13 @@ export function assertIsParsableInt(id: string): number {
   return parsedId;
 }
 
+// Subquery of the plans that belong to a user, used to scope writes.
+export const ownedPlanIds = (userId: string) =>
+  db
+    .select({ planId: plansTable.planId })
+    .from(plansTable)
+    .where(eq(plansTable.userId, userId));
+
 export const plansRouter = new Hono()
   .post("/", zValidator("json", createPlanSchema), async (c) => {
     const decodedUser = requireUser(c);

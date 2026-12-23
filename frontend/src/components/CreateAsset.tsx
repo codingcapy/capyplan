@@ -13,20 +13,19 @@ export function CreateAsset(props: {
   function handleSubmitCreateAsset(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (createAssetPending) return;
+    const form = new FormData(e.currentTarget);
+    const name = String(form.get("name") ?? "");
+    const value = Math.round(parseFloat(String(form.get("value"))) * 100);
+    const roi = Math.round(parseFloat(String(form.get("roi"))) * 100);
+    if (!Number.isFinite(value) || !Number.isFinite(roi)) {
+      setNotification("Value and return on investment must be valid numbers");
+      return;
+    }
     createAsset(
-      {
-        planId: props.plan.planId,
-        name: (e.target as HTMLFormElement).assetname.value,
-        value: Math.round(
-          parseFloat((e.target as HTMLFormElement).assetvalue.value) * 100,
-        ),
-        roi: Math.round(
-          parseFloat((e.target as HTMLFormElement).roi.value) * 100,
-        ),
-      },
+      { planId: props.plan.planId, name, value, roi },
       {
         onSuccess: () => props.setCreateAssetMode(false),
-        onError: (errorMessage) => setNotification(errorMessage.toString()),
+        onError: (error) => setNotification(error.message),
       },
     );
   }
@@ -38,7 +37,8 @@ export function CreateAsset(props: {
           <div className="xl:hidden w-[100px] inline-block">Name:</div>
           <input
             type="text"
-            name="assetname"
+            name="name"
+            aria-label="Asset name"
             className="px-2 border border-[#777777] rounded"
           />
         </div>
@@ -47,7 +47,9 @@ export function CreateAsset(props: {
           <input
             type="number"
             step="any"
-            name="assetvalue"
+            min="0"
+            name="value"
+            aria-label="Asset value"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -59,7 +61,9 @@ export function CreateAsset(props: {
           <input
             type="number"
             step="any"
+            min="-100"
             name="roi"
+            aria-label="Asset return on investment percent"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -67,17 +71,21 @@ export function CreateAsset(props: {
         <div className="w-[70px]"></div>
       </div>
       <div className="flex mt-2">
-        <div
+        <button
+          type="button"
           onClick={() => props.setCreateAssetMode(false)}
           className="cursor-pointer py-1 px-2 mr-1 bg-[#777777] rounded"
         >
           Cancel
-        </div>
-        <button className="cursor-pointer py-1 px-2 ml-1 bg-cyan-500 rounded">
+        </button>
+        <button
+          type="submit"
+          className="cursor-pointer py-1 px-2 ml-1 bg-cyan-500 rounded"
+        >
           Create
         </button>
       </div>
-      {notification}
+      <div>{notification}</div>
     </form>
   );
 }
