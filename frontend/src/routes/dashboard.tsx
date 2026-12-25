@@ -122,15 +122,18 @@ function Dashboard() {
     0,
   );
   const cashflow = totalIncome - totalExpenditure;
-  const totalAssets = (assets ?? []).reduce(
-    (sum, asset) => sum + asset.value / 100,
+  // Sum in cents so floating point error can't push net worth below zero.
+  const totalAssetCents = (assets ?? []).reduce(
+    (sum, asset) => sum + asset.value,
     0,
   );
-  const totalLiabilities = (liabilities ?? []).reduce(
-    (sum, liability) => sum + liability.amount / 100,
+  const totalLiabilityCents = (liabilities ?? []).reduce(
+    (sum, liability) => sum + liability.amount,
     0,
   );
-  const netWorth = totalAssets - totalLiabilities;
+  const totalAssets = totalAssetCents / 100;
+  const totalLiabilities = totalLiabilityCents / 100;
+  const netWorth = (totalAssetCents - totalLiabilityCents) / 100;
   const [generationNotification, setGenerationNotification] = useState("");
   const [showLeftNav, setShowLeftNav] = useState(
     window.innerWidth > 639 ? true : false,
@@ -381,7 +384,11 @@ function Dashboard() {
                   <div className="w-17.5"></div>
                 </div>
                 {liabilities.map((l) => (
-                  <LiabilityItem key={l.liabilityId} liability={l} />
+                  <LiabilityItem
+                    key={l.liabilityId}
+                    liability={l}
+                    currency={plan.currency}
+                  />
                 ))}
                 {createLiabilityMode ? (
                   <CreateLiability
@@ -396,7 +403,7 @@ function Dashboard() {
                     + Add liability
                   </div>
                 )}
-                <div className="pt-5">
+                <div data-testid="total-liabilities" className="pt-5">
                   Total liabilities:{" "}
                   {formatMoney(plan.currency, totalLiabilities)}
                 </div>

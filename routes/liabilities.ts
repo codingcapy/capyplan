@@ -2,68 +2,85 @@ import { zValidator } from "@hono/zod-validator";
 import { createInsertSchema, createUpdateSchema } from "drizzle-zod";
 import { Hono } from "hono";
 import { liabilities as liabilitiesTable } from "../schemas/liabilities";
-import { assertIsParsableInt, requireUser } from "./plans";
+import { assertIsParsableInt, ownedPlanIds, requireUser } from "./plans";
 import { mightFail } from "might-fail";
 import { db } from "../db";
 import { plans as plansTable } from "../schemas/plans";
-import { and, count, eq, getTableColumns } from "drizzle-orm";
+import { and, count, eq, getTableColumns, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import z from "zod";
 
+// Postgres serial columns are 32-bit, so anything larger would 500 in the DB.
+const liabilityIdSchema = z.number().int().min(1).max(2147483647);
+
 const deleteLiabilitySchema = z.object({
-  liabilityId: z.number(),
+  liabilityId: liabilityIdSchema,
 });
+
+// Cents. The column is a bigint read back as a JS number, so stay within
+// safe integers.
+const amountSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+// Hundredths of a percent. The column is a 32-bit integer.
+const interestSchema = z.number().int().min(0).max(2147483647);
 
 export const liabilitiesRouter = new Hono()
   .post(
     "/",
     zValidator(
       "json",
-      createInsertSchema(liabilitiesTable).omit({
-        liabilityId: true,
-        status: true,
-        createdAt: true,
-      }),
+      createInsertSchema(liabilitiesTable)
+        .omit({
+          liabilityId: true,
+          status: true,
+          createdAt: true,
+        })
+        .extend({ amount: amountSchema, interest: interestSchema }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const insertValues = c.req.valid("json");
-      const { result: planCheck, error: planCheckError } = await mightFail(
-        db
-          .select({ liabilityCount: count(liabilitiesTable.liabilityId) })
-          .from(plansTable)
-          .leftJoin(
-            liabilitiesTable,
-            eq(liabilitiesTable.planId, plansTable.planId),
-          )
-          .where(
-            and(
-              eq(plansTable.planId, insertValues.planId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
-          )
-          .groupBy(plansTable.planId),
+      // Locking the plan row serializes concurrent creates for the same plan,
+      // so the count check below can't be raced past the limit.
+      const { result, error } = await mightFail(
+        db.transaction(async (tx) => {
+          const [plan] = await tx
+            .select({ planId: plansTable.planId })
+            .from(plansTable)
+            .where(
+              and(
+                eq(plansTable.planId, insertValues.planId),
+                eq(plansTable.userId, decodedUser.id),
+              ),
+            )
+            .for("update");
+          if (!plan) return { kind: "unauthorized" as const };
+          const [countRow] = await tx
+            .select({ n: count() })
+            .from(liabilitiesTable)
+            .where(eq(liabilitiesTable.planId, plan.planId));
+          if ((countRow?.n ?? 0) >= 20) return { kind: "limit" as const };
+          const [liability] = await tx
+            .insert(liabilitiesTable)
+            .values(insertValues)
+            .returning();
+          if (!liability) throw new Error("Insert returned no row");
+          return { kind: "ok" as const, liability };
+        }),
       );
-      if (planCheckError)
-        throw new HTTPException(500, { message: "Plan lookup failed" });
-      if (planCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      if ((planCheck[0]?.liabilityCount ?? 0) >= 20)
-        throw new HTTPException(400, {
-          message: "Liability limit of 20 reached for this plan",
-        });
-      const { error: liabilityInsertError, result: liabilityInsertResult } =
-        await mightFail(
-          db.insert(liabilitiesTable).values(insertValues).returning(),
-        );
-      if (liabilityInsertError) {
+      if (error) {
         console.log("Error while creating liability");
         throw new HTTPException(500, {
           message: "Error while creating liability",
-          cause: liabilityInsertError,
+          cause: error,
         });
       }
-      return c.json({ liability: liabilityInsertResult[0] }, 200);
+      if (result.kind === "unauthorized")
+        throw new HTTPException(401, { message: "Unauthorized" });
+      if (result.kind === "limit")
+        throw new HTTPException(400, {
+          message: "Liability limit of 20 reached for this plan",
+        });
+      return c.json({ liability: result.liability }, 200);
     },
   )
   .get("/:planId", async (c) => {
@@ -93,90 +110,75 @@ export const liabilitiesRouter = new Hono()
   })
   .post("/delete", zValidator("json", deleteLiabilitySchema), async (c) => {
     const decodedUser = requireUser(c);
-    const deleteValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
-          .select()
-          .from(liabilitiesTable)
-          .innerJoin(plansTable, eq(liabilitiesTable.planId, plansTable.planId))
-          .where(
-            and(
-              eq(liabilitiesTable.liabilityId, deleteValues.liabilityId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
+    const { liabilityId } = c.req.valid("json");
+    const { error, result } = await mightFail(
+      db
+        .delete(liabilitiesTable)
+        .where(
+          and(
+            eq(liabilitiesTable.liabilityId, liabilityId),
+            inArray(liabilitiesTable.planId, ownedPlanIds(decodedUser.id)),
           ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const { error: liabilityDeleteError, result: liabilityDeleteResult } =
-      await mightFail(
-        db
-          .delete(liabilitiesTable)
-          .where(eq(liabilitiesTable.liabilityId, deleteValues.liabilityId))
-          .returning(),
-      );
-    if (liabilityDeleteError) {
+        )
+        .returning(),
+    );
+    if (error) {
       console.log("Error while deleting liability");
       throw new HTTPException(500, {
         message: "Error while deleting liability",
-        cause: liabilityDeleteError,
+        cause: error,
       });
     }
-    return c.json({ liability: liabilityDeleteResult[0] }, 200);
+    // Unknown id or someone else's row: ownership can't be established.
+    if (result.length === 0)
+      throw new HTTPException(401, { message: "Unauthorized" });
+    return c.json({ liability: result[0] }, 200);
   })
   .post(
     "/update",
     zValidator(
       "json",
       createUpdateSchema(liabilitiesTable).omit({ liabilityId: true }).extend({
-        liabilityId: z.number(),
+        liabilityId: liabilityIdSchema,
+        amount: amountSchema.optional(),
+        interest: interestSchema.optional(),
       }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(liabilitiesTable)
-            .innerJoin(
-              plansTable,
-              eq(liabilitiesTable.planId, plansTable.planId),
-            )
-            .where(
-              and(
-                eq(liabilitiesTable.liabilityId, updateValues.liabilityId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
+      if (
+        updateValues.name === undefined &&
+        updateValues.amount === undefined &&
+        updateValues.interest === undefined
+      ) {
+        throw new HTTPException(400, { message: "No fields to update" });
+      }
+      const { error, result } = await mightFail(
+        db
+          .update(liabilitiesTable)
+          .set({
+            name: updateValues.name,
+            amount: updateValues.amount,
+            interest: updateValues.interest,
+          })
+          .where(
+            and(
+              eq(liabilitiesTable.liabilityId, updateValues.liabilityId),
+              inArray(liabilitiesTable.planId, ownedPlanIds(decodedUser.id)),
             ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: liabilityUpdateError, result: liabilityUpdateResult } =
-        await mightFail(
-          db
-            .update(liabilitiesTable)
-            .set({
-              name: updateValues.name,
-              amount: updateValues.amount,
-              interest: updateValues.interest,
-            })
-            .where(eq(liabilitiesTable.liabilityId, updateValues.liabilityId))
-            .returning(),
-        );
-      if (liabilityUpdateError) {
+          )
+          .returning(),
+      );
+      if (error) {
         console.log("Error while updating liability");
         throw new HTTPException(500, {
           message: "Error while updating liability",
-          cause: liabilityUpdateError,
+          cause: error,
         });
       }
-      return c.json({ liability: liabilityUpdateResult[0] }, 200);
+      if (result.length === 0)
+        throw new HTTPException(401, { message: "Unauthorized" });
+      return c.json({ liability: result[0] }, 200);
     },
   );

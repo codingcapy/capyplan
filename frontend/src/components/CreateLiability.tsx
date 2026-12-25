@@ -40,6 +40,8 @@ export function CreateLiability(props: {
           <input
             type="text"
             name="liabilityname"
+            aria-label="Liability name"
+            maxLength={255}
             className="px-2 border border-[#777777] rounded"
           />
         </div>
@@ -49,6 +51,8 @@ export function CreateLiability(props: {
             type="number"
             step="any"
             name="liabilityamount"
+            aria-label="Liability amount"
+            min="0"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -61,6 +65,8 @@ export function CreateLiability(props: {
             type="number"
             step="any"
             name="liabilityinterest"
+            aria-label="Liability monthly interest percent"
+            min="0"
             required
             className="px-2 border border-[#777777] rounded"
           />
@@ -68,12 +74,13 @@ export function CreateLiability(props: {
         <div className="w-[70px]"></div>
       </div>
       <div className="flex mt-2">
-        <div
+        <button
+          type="button"
           onClick={() => props.setCreateLiabilityMode(false)}
           className="cursor-pointer py-1 px-2 mr-1 bg-[#777777] rounded"
         >
           Cancel
-        </div>
+        </button>
         <button className="cursor-pointer py-1 px-2 ml-1 bg-cyan-500 rounded">
           Create
         </button>

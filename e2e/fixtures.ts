@@ -260,6 +260,64 @@ export async function deleteAssetViaApi(
   });
 }
 
+export type ApiLiability = {
+  name?: string;
+  amount: number; // cents
+  interest: number; // hundredths of a percent (125 = 1.25%)
+};
+
+export async function createLiabilityViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  planId: number,
+  liability: ApiLiability,
+) {
+  return request.post("/api/v0/liabilities", {
+    data: { planId, name: "", ...liability },
+    headers: authHeaders(token),
+  });
+}
+
+export async function getLiabilitiesViaApi(
+  request: APIRequestContext,
+  token: string,
+  planId: number,
+) {
+  const res = await request.get(`/api/v0/liabilities/${planId}`, {
+    headers: authHeaders(token),
+  });
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  return body.liabilities as {
+    liabilityId: number;
+    name: string;
+    amount: number;
+    interest: number;
+  }[];
+}
+
+export async function updateLiabilityViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  update: { liabilityId: number } & Partial<ApiLiability>,
+) {
+  return request.post("/api/v0/liabilities/update", {
+    data: update,
+    headers: authHeaders(token),
+  });
+}
+
+export async function deleteLiabilityViaApi(
+  request: APIRequestContext,
+  token: string | undefined,
+  liabilityId: unknown,
+) {
+  return request.post("/api/v0/liabilities/delete", {
+    data: { liabilityId },
+    headers: authHeaders(token),
+  });
+}
+
 export async function loginViaUi(page: Page, user: TestUser) {
   await page.goto("/");
   await page.getByPlaceholder("email").fill(user.email);
@@ -341,6 +399,35 @@ export async function seedAssetsAndLogin(
   }
   await loginViaUi(page, user);
   await expect(page.getByTestId("asset-item")).toHaveCount(assets.length);
+  return { token, planId };
+}
+
+export async function seedLiabilitiesAndLogin(
+  page: Page,
+  request: APIRequestContext,
+  user: TestUser,
+  liabilities: ApiLiability[],
+  incomes: ApiIncome[] = [],
+  assets: ApiAsset[] = [],
+) {
+  const token = await loginViaApi(request, user);
+  const planId = await getFirstPlanIdViaApi(request, token);
+  for (const income of incomes) {
+    const res = await createIncomeViaApi(request, token, planId, income);
+    expect(res.status()).toBe(200);
+  }
+  for (const asset of assets) {
+    const res = await createAssetViaApi(request, token, planId, asset);
+    expect(res.status()).toBe(200);
+  }
+  for (const liability of liabilities) {
+    const res = await createLiabilityViaApi(request, token, planId, liability);
+    expect(res.status()).toBe(200);
+  }
+  await loginViaUi(page, user);
+  await expect(page.getByTestId("liability-item")).toHaveCount(
+    liabilities.length,
+  );
   return { token, planId };
 }
 
