@@ -8,7 +8,7 @@ export const Route = createFileRoute("/")({
 });
 
 function IndexPage() {
-  const { loginService, authLoading, user } = useAuthStore();
+  const { loginService, user } = useAuthStore();
   const [notification, setNotification] = useState("");
   const navigate = useNavigate();
 
@@ -20,13 +20,9 @@ function IndexPage() {
     e.preventDefault();
     const email = (e.target as HTMLFormElement).email.value;
     const password = (e.target as HTMLFormElement).password.value;
-    loginService(email, password);
-    if (authLoading) setNotification("Loading...");
-    if (!user) {
-      setTimeout(() => {
-        setNotification("Invalid login credentials");
-      }, 700);
-    }
+    setNotification("Loading...");
+    const loggedIn = await loginService(email, password);
+    setNotification(loggedIn ? "" : "Invalid login credentials");
   }
 
   return (

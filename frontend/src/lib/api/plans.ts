@@ -300,6 +300,7 @@ export const useUpdatePlanMutation = (onError?: (message: string) => void) => {
       queryClient.invalidateQueries({
         queryKey: ["plan", data?.plan.planId],
       });
+      queryClient.invalidateQueries({ queryKey: ["plans"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (error) => {

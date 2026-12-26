@@ -7,7 +7,7 @@ import z from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { mightFail } from "might-fail";
 import { users as usersTable } from "../schemas/users";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, gt, lt } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { requireUser } from "./plans";
 import { verifyPassword } from "./user";
@@ -45,7 +45,7 @@ const createUserSchema = z.object({
 });
 
 const updateCurrentPlanSchema = z.object({
-  currentPlan: z.number(),
+  currentPlan: z.number().int().min(0).max(2147483647),
 });
 
 const updatePasswordSchema = z.object({
@@ -122,70 +122,39 @@ export const usersRouter = new Hono()
       }
       const encrypted = await hashPassword(insertValues.password);
       const userId = randomUUIDv7();
-      const { error: userInsertError, result: userInsertResult } =
-        await mightFail(
-          db
-            .insert(usersTable)
-            .values({
-              userId: userId,
-              username: insertValues.username,
-              email: insertValues.email,
-              password: encrypted,
-            })
-            .returning(),
-        );
-      if (userInsertError) {
-        console.log("Error while creating user");
+      const { error: signupError, result: newUser } = await mightFail(
+        db.transaction(async (tx) => {
+          await tx.insert(usersTable).values({
+            userId,
+            username: insertValues.username,
+            email: insertValues.email,
+            password: encrypted,
+          });
+          const [plan] = await tx
+            .insert(plansTable)
+            .values({ userId, title: `${insertValues.username}'s plan` })
+            .returning();
+          if (!plan) throw new Error("Plan insert returned no rows");
+          const [user] = await tx
+            .update(usersTable)
+            .set({ currentPlan: plan.planId })
+            .where(eq(usersTable.userId, userId))
+            .returning();
+          if (!user) throw new Error("Error while setting current plan");
+          return user;
+        }),
+      );
+      if (signupError) {
+        // Two signups can pass the checks above at once
+        if ((signupError as any).cause?.code === "23505") {
+          return c.json({ message: "Email or username already taken" }, 409);
+        }
         throw new HTTPException(500, {
           message: "Error while creating user",
-          cause: userInsertError,
+          cause: signupError,
         });
       }
-      const newUser = userInsertResult[0];
-      if (!newUser) {
-        throw new HTTPException(500, {
-          message: "User insert returned no rows",
-        });
-      }
-      const { error: planInsertError, result: planInsertResult } =
-        await mightFail(
-          db
-            .insert(plansTable)
-            .values({
-              userId: newUser.userId,
-              title: `${newUser.username}'s plan`,
-            })
-            .returning(),
-        );
-      if (planInsertError) {
-        console.log("Error while creating plan");
-        console.log(planInsertError);
-        throw new HTTPException(500, {
-          message: "Error while creating plan",
-          cause: planInsertError,
-        });
-      }
-      const newPlan = planInsertResult[0];
-      if (!newPlan) {
-        throw new HTTPException(500, {
-          message: "Plan insert returned no rows",
-        });
-      }
-      const { error: currentPlanUpdateError, result: currentPlanUpdateResult } =
-        await mightFail(
-          db
-            .update(usersTable)
-            .set({ currentPlan: newPlan.planId })
-            .where(eq(usersTable.userId, newUser.userId))
-            .returning(),
-        );
-      if (currentPlanUpdateError || !currentPlanUpdateResult[0]) {
-        throw new HTTPException(500, {
-          message: "Error while setting current plan",
-          cause: currentPlanUpdateError,
-        });
-      }
-      return c.json({ user: toSafeUser(currentPlanUpdateResult[0]) }, 200);
+      return c.json({ user: toSafeUser(newUser) }, 200);
     },
   )
   .post(
@@ -361,77 +330,40 @@ export const usersRouter = new Hono()
       enforceRateLimit(c, "passwordreset-confirm", 10, 60_000);
       const confirmValues = c.req.valid("json");
       const tokenHash = hashResetToken(confirmValues.token);
-      const now = new Date();
-      const { error: expiredTokenCleanupError } = await mightFail(
-        db
-          .delete(passwordResetTokensTable)
-          .where(lt(passwordResetTokensTable.expiresAt, now)),
+      const encryptedPassword = await hashPassword(confirmValues.password);
+      const { error, result: user } = await mightFail(
+        db.transaction(async (tx) => {
+          // Deleting first claims the code, so only one request can use it
+          const [token] = await tx
+            .delete(passwordResetTokensTable)
+            .where(
+              and(
+                eq(passwordResetTokensTable.tokenHash, tokenHash),
+                gt(passwordResetTokensTable.expiresAt, new Date()),
+              ),
+            )
+            .returning();
+          if (!token) return null;
+          const [updated] = await tx
+            .update(usersTable)
+            .set({ password: encryptedPassword })
+            .where(eq(usersTable.userId, token.userId))
+            .returning();
+          return updated ?? null;
+        }),
       );
-      if (expiredTokenCleanupError) {
+      if (error) {
         throw new HTTPException(500, {
-          message: "Error preparing password reset confirmation",
-          cause: expiredTokenCleanupError,
+          message: "Error updating password",
+          cause: error,
         });
       }
-      const { error: tokenQueryError, result: tokenQueryResult } =
-        await mightFail(
-          db
-            .select()
-            .from(passwordResetTokensTable)
-            .where(eq(passwordResetTokensTable.tokenHash, tokenHash)),
-        );
-      if (tokenQueryError) {
-        throw new HTTPException(500, {
-          message: "Error validating reset token",
-          cause: tokenQueryError,
-        });
-      }
-      const resetToken = tokenQueryResult[0];
-      if (!resetToken || resetToken.expiresAt < now) {
+      if (!user) {
         throw new HTTPException(400, {
           message: "Recovery code is invalid or expired",
         });
       }
-      const encryptedPassword = await hashPassword(confirmValues.password);
-      const { error: passwordUpdateError, result: passwordUpdateResult } =
-        await mightFail(
-          db
-            .update(usersTable)
-            .set({ password: encryptedPassword })
-            .where(eq(usersTable.userId, resetToken.userId))
-            .returning(),
-        );
-      if (passwordUpdateError) {
-        throw new HTTPException(500, {
-          message: "Error updating password",
-          cause: passwordUpdateError,
-        });
-      }
-      const { error: tokenDeleteError } = await mightFail(
-        db
-          .delete(passwordResetTokensTable)
-          .where(
-            and(
-              eq(passwordResetTokensTable.userId, resetToken.userId),
-              eq(passwordResetTokensTable.tokenHash, tokenHash),
-            ),
-          ),
-      );
-      if (tokenDeleteError) {
-        throw new HTTPException(500, {
-          message: "Error finalizing password reset",
-          cause: tokenDeleteError,
-        });
-      }
-      await revokeAllUserSessions(resetToken.userId);
-      return c.json(
-        {
-          success: true,
-          user: passwordUpdateResult[0]
-            ? toSafeUser(passwordUpdateResult[0])
-            : null,
-        },
-        200,
-      );
+      await revokeAllUserSessions(user.userId);
+      return c.json({ success: true, user: toSafeUser(user) }, 200);
     },
   );

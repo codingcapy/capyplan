@@ -27,6 +27,7 @@ export function enforceRateLimit(
   limit: number,
   windowMs: number,
 ) {
+  if (process.env.NODE_ENV !== "production") return;
   const now = Date.now();
   const ip = getClientIp(c);
   const bucketKey = `${routeKey}:${ip}`;

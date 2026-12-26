@@ -1,0 +1,268 @@
+config:
+  target: "http://localhost:3333"
+  http:
+    pool: 50
+  processor: "./processor.cjs"
+  phases:
+    - duration: 20
+      arrivalRate: 1
+      name: "Warm up"
+    - duration: 60
+      arrivalRate: 5
+      name: "Hold 5/s"
+  defaults:
+    headers:
+      Authorization: "Bearer {{ token }}"
+  plugins:
+    expect: {}
+    metrics-by-endpoint:
+      useOnlyRequestNames: true
+    ensure:
+      thresholds:
+        - http.response_time.p95: 1000
+        - http.response_time.p99: 2500
+      conditions:
+        - expression: "vusers.failed == 0"
+
+scenarios:
+  - name: "Open dashboard"
+    weight: 50
+    beforeScenario: "seededUser"
+    flow:
+      - get:
+          { name: "plans", url: "/api/v0/plans", expect: [{ statusCode: 200 }] }
+      - get:
+          {
+            name: "plan",
+            url: "/api/v0/plans/{{ planId }}",
+            expect: [{ statusCode: 200 }],
+          }
+      - get:
+          {
+            name: "dashboard",
+            url: "/api/v0/plans/{{ planId }}/dashboard",
+            expect: [{ statusCode: 200 }],
+          }
+      - get:
+          {
+            name: "generations",
+            url: "/api/v0/generations/{{ planId }}",
+            expect: [{ statusCode: 200 }],
+          }
+      - think: 2
+
+  - name: "Plan and item CRUD"
+    weight: 25
+    beforeScenario: "seededUser"
+    flow:
+      - post:
+          {
+            name: "create plan",
+            url: "/api/v0/plans",
+            beforeRequest: "createPlan",
+            capture: { json: "$.user.currentPlan", as: "ownPlanId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "create income",
+            url: "/api/v0/incomes",
+            beforeRequest: "createIncome",
+            capture: { json: "$.income.incomeId", as: "incomeId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "create expenditure",
+            url: "/api/v0/expenditures",
+            beforeRequest: "createExpenditure",
+            capture:
+              { json: "$.expenditure.expenditureId", as: "expenditureId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "create asset",
+            url: "/api/v0/assets",
+            beforeRequest: "createAsset",
+            capture: { json: "$.asset.assetId", as: "assetId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "create liability",
+            url: "/api/v0/liabilities",
+            beforeRequest: "createLiability",
+            capture: { json: "$.liability.liabilityId", as: "liabilityId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "create goal",
+            url: "/api/v0/financialgoals",
+            beforeRequest: "createGoal",
+            capture: { json: "$.financialGoal.financialGoalId", as: "goalId" },
+            expect: [{ statusCode: 200 }],
+          }
+      - think: 1
+      - post:
+          {
+            name: "update income",
+            url: "/api/v0/incomes/update",
+            beforeRequest: "updateIncome",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "update expenditure",
+            url: "/api/v0/expenditures/update",
+            beforeRequest: "updateExpenditure",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "update asset",
+            url: "/api/v0/assets/update",
+            beforeRequest: "updateAsset",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "update liability",
+            url: "/api/v0/liabilities/update",
+            beforeRequest: "updateLiability",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "update goal",
+            url: "/api/v0/financialgoals/update",
+            beforeRequest: "updateGoal",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete income",
+            url: "/api/v0/incomes/delete",
+            beforeRequest: "deleteIncome",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete expenditure",
+            url: "/api/v0/expenditures/delete",
+            beforeRequest: "deleteExpenditure",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete asset",
+            url: "/api/v0/assets/delete",
+            beforeRequest: "deleteAsset",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete liability",
+            url: "/api/v0/liabilities/delete",
+            beforeRequest: "deleteLiability",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete goal",
+            url: "/api/v0/financialgoals/delete",
+            beforeRequest: "deleteGoal",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "delete plan",
+            url: "/api/v0/plans/delete",
+            beforeRequest: "deletePlan",
+            expect: [{ statusCode: 200 }],
+          }
+
+  - name: "Edit plan settings"
+    weight: 10
+    beforeScenario: "seededUser"
+    flow:
+      - post:
+          {
+            name: "switch plan",
+            url: "/api/v0/users/update/currentplan",
+            beforeRequest: "switchPlan",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "rename plan",
+            url: "/api/v0/plans/update",
+            beforeRequest: "renamePlan",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "currency",
+            url: "/api/v0/plans/update/currency",
+            beforeRequest: "currency",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "year of birth",
+            url: "/api/v0/plans/update/yearofbirth",
+            beforeRequest: "yearOfBirth",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "location",
+            url: "/api/v0/plans/update/location",
+            beforeRequest: "location",
+            expect: [{ statusCode: 200 }],
+          }
+
+  - name: "Log in, refresh and log out"
+    weight: 10
+    beforeScenario: "seededUser"
+    flow:
+      - post:
+          {
+            name: "login",
+            url: "/api/v0/user/login",
+            beforeRequest: "login",
+            capture: { json: "$.result.token", as: "loginToken" },
+            expect: [{ statusCode: 200 }],
+          }
+      - get:
+          {
+            name: "plans after login",
+            url: "/api/v0/plans",
+            headers: { Authorization: "Bearer {{ loginToken }}" },
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "refresh",
+            url: "/api/v0/user/refresh",
+            expect: [{ statusCode: 200 }],
+          }
+      - post:
+          {
+            name: "logout",
+            url: "/api/v0/user/logout",
+            expect: [{ statusCode: 200 }],
+          }
+
+  - name: "Sign up"
+    weight: 5
+    flow:
+      - post:
+          {
+            name: "signup",
+            url: "/api/v0/users",
+            headers: { Authorization: "" },
+            beforeRequest: "signup",
+            expect: [{ statusCode: 200 }],
+          }

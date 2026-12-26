@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import OpenAI from "openai";
-import { requireUser } from "./plans";
+import { idSchema, requireUser } from "./plans";
 import { zValidator } from "@hono/zod-validator";
 import z from "zod";
 import { mightFail } from "might-fail";
@@ -28,7 +28,7 @@ function sp(value: string | null | undefined, maxLen = 200): string {
 
 export const aiRouter = new Hono().post(
   "/generate",
-  zValidator("json", z.object({ planId: z.number() })),
+  zValidator("json", z.object({ planId: idSchema })),
   async (c) => {
     enforceRateLimit(c, "ai-generate", 3, 60_000);
     const decodedUser = requireUser(c);
@@ -44,10 +44,9 @@ export const aiRouter = new Hono().post(
           ),
         ),
     );
-    if (planError || !plan[0])
+    if (planError)
       throw new HTTPException(500, { message: "Plan lookup failed" });
-    if (!plan || plan.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
+    if (!plan[0]) throw new HTTPException(401, { message: "Unauthorized" });
     const [
       { result: incomesQueryResult, error: incomesQueryError },
       { result: expendituresQueryResult, error: expendituresQueryError },

@@ -14,9 +14,7 @@ import {
   type TestUser,
 } from "./fixtures";
 
-// The server's HTTPException responses are plain text, so the client can't
-// parse a message out of them and falls back to this generic one.
-const CREATE_ERROR = /issue creating your income/;
+const CREATE_ERROR = /Income limit of 20/;
 
 const companyInput = (page: Page) =>
   page.getByLabel("Income company", { exact: true });
@@ -266,7 +264,7 @@ test.describe("create income", () => {
     await expect(amountInput(page)).toBeVisible();
     await expect(incomeRows(page)).toHaveCount(20);
 
-    // The UI hides the real reason, so also check the server response.
+    // Also check the server's status code.
     const res = await createIncomeViaApi(request, token, planId, {
       amount: 100,
       tax: 0,

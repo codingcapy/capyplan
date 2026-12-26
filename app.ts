@@ -15,6 +15,7 @@ import { assetsRouter } from "./routes/assets";
 import { liabilitiesRouter } from "./routes/liabilities";
 import { financialGoalsRouter } from "./routes/financialGoals";
 import { generationsRouter } from "./routes/generations";
+import { HTTPException } from "hono/http-exception";
 
 const app = new Hono();
 
@@ -47,7 +48,21 @@ const apiRoutes = app
   .route("/ai", aiRouter);
 
 export type ApiRoutes = typeof apiRoutes;
-export default app;
+
+// HTTPException defaults to a plain text body, so the client's res.json() failed
+// and messages like "limit reached" never reached the user.
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    if (err.status >= 500) console.error(err.message, err.cause);
+    if (err.res) return err.getResponse();
+    return c.json({ message: err.message }, err.status);
+  }
+  console.error(err);
+  return c.json({ message: "Internal Server Error" }, 500);
+});
+
+// Unknown API paths must not fall through to index.html with a 200
+app.all("/api/*", (c) => c.json({ message: "Not found" }, 404));
 
 app.use("/*", serveStatic({ root: "./frontend/dist" }));
 app.get("/*", async (c) => {

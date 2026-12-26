@@ -4,18 +4,18 @@ import { db } from "../db";
 import { generations as generationsTable } from "../schemas/generations";
 import { and, desc, eq, getTableColumns, lt } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import { assertIsParsableInt, requireUser } from "./plans";
+import { assertIsParsableInt, idSchema, requireUser } from "./plans";
 import { plans as plansTable } from "../schemas/plans";
 import { zValidator } from "@hono/zod-validator";
 import z from "zod";
 
 const deleteGenerationSchema = z.object({
-  generationId: z.number(),
+  generationId: idSchema,
 });
 
 const getGenerationsSchema = z.object({
-  cursor: z.coerce.number().optional(),
-  limit: z.coerce.number().min(1).max(50).default(10),
+  cursor: z.coerce.number().int().min(1).max(2147483647).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
 });
 
 export const generationsRouter = new Hono()

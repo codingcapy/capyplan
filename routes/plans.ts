@@ -18,33 +18,35 @@ function toSafeUser(user: typeof usersTable.$inferSelect) {
   const { password, ...safeUser } = user;
   return safeUser;
 }
-import { createUpdateSchema } from "drizzle-zod";
+
+// Postgres serial columns are 32-bit
+export const idSchema = z.number().int().min(1).max(2147483647);
 
 const createPlanSchema = z.object({
   title: z.string().max(80),
 });
 
 const deletePlanSchema = z.object({
-  planId: z.number(),
+  planId: idSchema,
 });
 
 const updateTitleSchema = z.object({
-  planId: z.number(),
+  planId: idSchema,
   title: z.string().max(80),
 });
 
 const updateCurrencySchema = z.object({
-  planId: z.number(),
+  planId: idSchema,
   currency: z.string().max(80),
 });
 
 const updateYearOfBirthSchema = z.object({
-  planId: z.number(),
-  yearOfBirth: z.string(),
+  planId: idSchema,
+  yearOfBirth: z.string().max(10),
 });
 
 const updateLocationSchema = z.object({
-  planId: z.number(),
+  planId: idSchema,
   location: z.string().max(80),
 });
 
@@ -64,7 +66,7 @@ export function requireUser(c: Context) {
 
 export function assertIsParsableInt(id: string): number {
   const { result: parsedId, error: parseIdError } = mightFailSync(() =>
-    z.coerce.number().int().parse(id),
+    z.coerce.number().int().min(1).max(2147483647).parse(id),
   );
   if (parseIdError) {
     throw new HTTPException(400, {
@@ -82,59 +84,68 @@ export const ownedPlanIds = (userId: string) =>
     .from(plansTable)
     .where(eq(plansTable.userId, userId));
 
+async function updateOwnedPlan(
+  userId: string,
+  planId: number,
+  values: Partial<typeof plansTable.$inferInsert>,
+) {
+  const { result, error } = await mightFail(
+    db
+      .update(plansTable)
+      .set(values)
+      .where(and(eq(plansTable.planId, planId), eq(plansTable.userId, userId)))
+      .returning(),
+  );
+  if (error)
+    throw new HTTPException(500, {
+      message: "Error while updating plan",
+      cause: error,
+    });
+  if (!result[0]) throw new HTTPException(401, { message: "Unauthorized" });
+  return result[0];
+}
+
 export const plansRouter = new Hono()
   .post("/", zValidator("json", createPlanSchema), async (c) => {
     const decodedUser = requireUser(c);
     const insertValues = c.req.valid("json");
-    if (insertValues.title && insertValues.title.length > 400)
-      throw new HTTPException(400, {
-        message: "Plan title length exceeds max char limit",
-        cause: Error(),
-      });
-    const { result: planCountResult, error: planCountError } = await mightFail(
-      db
-        .select({ count: count() })
-        .from(plansTable)
-        .where(eq(plansTable.userId, decodedUser.id)),
+    const { result, error } = await mightFail(
+      db.transaction(async (tx) => {
+        // Locking the user row serializes this user's plan creates and deletes
+        await tx
+          .select({ userId: usersTable.userId })
+          .from(usersTable)
+          .where(eq(usersTable.userId, decodedUser.id))
+          .for("no key update");
+        const [countRow] = await tx
+          .select({ n: count() })
+          .from(plansTable)
+          .where(eq(plansTable.userId, decodedUser.id));
+        if ((countRow?.n ?? 0) >= 20) return { kind: "limit" as const };
+        const [plan] = await tx
+          .insert(plansTable)
+          .values({ ...insertValues, userId: decodedUser.id })
+          .returning();
+        if (!plan) throw new Error("Insert returned no row");
+        const [user] = await tx
+          .update(usersTable)
+          .set({ currentPlan: plan.planId })
+          .where(eq(usersTable.userId, decodedUser.id))
+          .returning();
+        if (!user) throw new Error("User not found");
+        return { kind: "ok" as const, user };
+      }),
     );
-    if (planCountError)
-      throw new HTTPException(500, { message: "Plan count lookup failed" });
-    if ((planCountResult[0]?.count ?? 0) >= 20)
+    if (error)
+      throw new HTTPException(500, {
+        message: "Error while creating plan",
+        cause: error,
+      });
+    if (result.kind === "limit")
       throw new HTTPException(400, {
         message: "Plan limit of 20 reached for this account",
       });
-    const { error: planInsertError, result: planInsertResult } =
-      await mightFail(
-        db
-          .insert(plansTable)
-          .values({ ...insertValues, userId: decodedUser.id })
-          .returning(),
-      );
-    if (planInsertError || !planInsertResult[0]) {
-      console.log("Error while creating plan");
-      console.log(planInsertError);
-      throw new HTTPException(500, {
-        message: "Error while creating plan",
-        cause: planInsertError,
-      });
-    }
-    const { error: updateError, result: updateResult } = await mightFail(
-      db
-        .update(usersTable)
-        .set({ currentPlan: planInsertResult[0].planId })
-        .where(eq(usersTable.userId, decodedUser.id))
-        .returning(),
-    );
-    if (updateError) {
-      throw new HTTPException(500, {
-        message: "Error while updating current plan",
-        cause: updateError,
-      });
-    }
-    return c.json(
-      { user: updateResult[0] ? toSafeUser(updateResult[0]) : null },
-      200,
-    );
+    return c.json({ user: toSafeUser(result.user) }, 200);
   })
   .get("/", async (c) => {
     const decodedUser = requireUser(c);
@@ -172,276 +183,104 @@ export const plansRouter = new Hono()
         message: "Error occurred when fetching plan",
         cause: planQueryError,
       });
+    if (!planQueryResult[0])
+      throw new HTTPException(404, { message: "Plan not found" });
     return c.json({ plan: planQueryResult[0] });
   })
   .post("/delete", zValidator("json", deletePlanSchema), async (c) => {
     const decodedUser = requireUser(c);
-    const deleteValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
+    const { planId } = c.req.valid("json");
+    const { result, error } = await mightFail(
+      db.transaction(async (tx) => {
+        const [user] = await tx
           .select()
-          .from(plansTable)
+          .from(usersTable)
+          .where(eq(usersTable.userId, decodedUser.id))
+          .for("no key update");
+        if (!user) return null;
+        const [deleted] = await tx
+          .delete(plansTable)
           .where(
             and(
-              eq(plansTable.planId, deleteValues.planId),
+              eq(plansTable.planId, planId),
               eq(plansTable.userId, decodedUser.id),
             ),
-          ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const { error: planDeleteError, result: planDeleteResult } =
-      await mightFail(
-        db
-          .delete(plansTable)
-          .where(eq(plansTable.planId, deleteValues.planId))
-          .returning(),
-      );
-    if (planDeleteError) {
-      console.log("Error while deleting plan");
-      throw new HTTPException(500, {
-        message: "Error while deleting plan",
-        cause: planDeleteError,
-      });
-    }
-    const { result: userQueryResult, error: userQueryError } = await mightFail(
-      db.select().from(usersTable).where(eq(usersTable.userId, decodedUser.id)),
-    );
-    if (userQueryError)
-      throw new HTTPException(500, { message: "user query failed" });
-    if (!userQueryResult[0])
-      throw new HTTPException(500, { message: "user query failed" });
-    const { result: plansCheck, error: plansCheckError } = await mightFail(
-      db.select().from(plansTable).where(eq(plansTable.userId, decodedUser.id)),
-    );
-    if (plansCheckError)
-      throw new HTTPException(500, { message: "plans check failed" });
-    if (plansCheck.length === 0) {
-      const { error: planInsertError, result: planInsertResult } =
-        await mightFail(
-          db
+          )
+          .returning();
+        if (!deleted) return null;
+        if (user.currentPlan !== planId) return user;
+        let [next] = await tx
+          .select()
+          .from(plansTable)
+          .where(eq(plansTable.userId, decodedUser.id))
+          .orderBy(plansTable.planId)
+          .limit(1);
+        if (!next) {
+          [next] = await tx
             .insert(plansTable)
             .values({
               userId: decodedUser.id,
-              title: `${userQueryResult[0].username}'s plan`,
+              title: `${user.username}'s plan`,
             })
-            .returning(),
-        );
-      if (planInsertError) {
-        console.log("Error while creating plan");
-        console.log(planInsertError);
-        throw new HTTPException(500, {
-          message: "Error while creating plan",
-          cause: planInsertError,
-        });
-      }
-      if (!planInsertResult[0])
-        throw new HTTPException(500, {
-          message: "Error while creating plan",
-          cause: planInsertError,
-        });
-      const { error: updateError, result: updateResult } = await mightFail(
-        db
+            .returning();
+        }
+        if (!next) throw new Error("Insert returned no row");
+        const [updated] = await tx
           .update(usersTable)
-          .set({ currentPlan: planInsertResult[0].planId })
+          .set({ currentPlan: next.planId })
           .where(eq(usersTable.userId, decodedUser.id))
-          .returning(),
-      );
-      if (updateError) {
-        throw new HTTPException(500, {
-          message: "Error while updating current plan",
-          cause: updateError,
-        });
-      }
-      return c.json(
-        { user: updateResult[0] ? toSafeUser(updateResult[0]) : null },
-        200,
-      );
-    } else {
-      if (!plansCheck[0])
-        throw new HTTPException(500, { message: "plans check failed" });
-      const { error: updateError, result: updateResult } = await mightFail(
-        db
-          .update(usersTable)
-          .set({ currentPlan: plansCheck[0].planId })
-          .where(eq(usersTable.userId, decodedUser.id))
-          .returning(),
-      );
-      if (updateError || !updateResult[0]) {
-        throw new HTTPException(500, {
-          message: "Error while updating current plan",
-          cause: updateError,
-        });
-      }
-      return c.json({ user: toSafeUser(updateResult[0]) }, 200);
-    }
+          .returning();
+        return updated ?? null;
+      }),
+    );
+    if (error)
+      throw new HTTPException(500, {
+        message: "Error while deleting plan",
+        cause: error,
+      });
+    if (!result) throw new HTTPException(401, { message: "Unauthorized" });
+    return c.json({ user: toSafeUser(result) }, 200);
   })
   .post(
     "/update/currency",
     zValidator("json", updateCurrencySchema),
     async (c) => {
-      const decodedUser = requireUser(c);
-      const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(plansTable)
-            .where(
-              and(
-                eq(plansTable.planId, updateValues.planId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
-            ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: planUpdateError, result: planUpdateResult } =
-        await mightFail(
-          db
-            .update(plansTable)
-            .set({
-              currency: updateValues.currency,
-            })
-            .where(eq(plansTable.planId, updateValues.planId))
-            .returning(),
-        );
-      if (planUpdateError) {
-        console.log("Error while updating currency");
-        throw new HTTPException(500, {
-          message: "Error while updating currency",
-          cause: planUpdateError,
-        });
-      }
-      return c.json({ plan: planUpdateResult[0] }, 200);
+      const { id } = requireUser(c);
+      const { planId, currency } = c.req.valid("json");
+      return c.json(
+        { plan: await updateOwnedPlan(id, planId, { currency }) },
+        200,
+      );
     },
   )
   .post(
     "/update/yearofbirth",
     zValidator("json", updateYearOfBirthSchema),
     async (c) => {
-      const decodedUser = requireUser(c);
-      const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(plansTable)
-            .where(
-              and(
-                eq(plansTable.planId, updateValues.planId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
-            ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: planUpdateError, result: planUpdateResult } =
-        await mightFail(
-          db
-            .update(plansTable)
-            .set({
-              yearOfBirth: updateValues.yearOfBirth,
-            })
-            .where(eq(plansTable.planId, updateValues.planId))
-            .returning(),
-        );
-      if (planUpdateError) {
-        console.log("Error while updating year of birth");
-        throw new HTTPException(500, {
-          message: "Error while updating year of birth",
-          cause: planUpdateError,
-        });
-      }
-      return c.json({ plan: planUpdateResult[0] }, 200);
+      const { id } = requireUser(c);
+      const { planId, yearOfBirth } = c.req.valid("json");
+      return c.json(
+        { plan: await updateOwnedPlan(id, planId, { yearOfBirth }) },
+        200,
+      );
     },
   )
   .post(
     "/update/location",
     zValidator("json", updateLocationSchema),
     async (c) => {
-      const decodedUser = requireUser(c);
-      const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(plansTable)
-            .where(
-              and(
-                eq(plansTable.planId, updateValues.planId),
-                eq(plansTable.userId, decodedUser.id),
-              ),
-            ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const { error: planUpdateError, result: planUpdateResult } =
-        await mightFail(
-          db
-            .update(plansTable)
-            .set({
-              location: updateValues.location,
-            })
-            .where(eq(plansTable.planId, updateValues.planId))
-            .returning(),
-        );
-      if (planUpdateError) {
-        console.log("Error while updating location");
-        throw new HTTPException(500, {
-          message: "Error while updating location",
-          cause: planUpdateError,
-        });
-      }
-      return c.json({ plan: planUpdateResult[0] }, 200);
+      const { id } = requireUser(c);
+      const { planId, location } = c.req.valid("json");
+      return c.json(
+        { plan: await updateOwnedPlan(id, planId, { location }) },
+        200,
+      );
     },
   )
   .post("/update", zValidator("json", updateTitleSchema), async (c) => {
-    const decodedUser = requireUser(c);
-    const updateValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
-          .select()
-          .from(plansTable)
-          .where(
-            and(
-              eq(plansTable.planId, updateValues.planId),
-              eq(plansTable.userId, decodedUser.id),
-            ),
-          ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const { error: planUpdateError, result: planUpdateResult } =
-      await mightFail(
-        db
-          .update(plansTable)
-          .set({
-            title: updateValues.title,
-          })
-          .where(eq(plansTable.planId, updateValues.planId))
-          .returning(),
-      );
-    if (planUpdateError) {
-      console.log("Error while updating plan title");
-      throw new HTTPException(500, {
-        message: "Error while updating plan title",
-        cause: planUpdateError,
-      });
-    }
-    return c.json({ plan: planUpdateResult[0] }, 200);
+    const { id } = requireUser(c);
+    const { planId, title } = c.req.valid("json");
+    return c.json({ plan: await updateOwnedPlan(id, planId, { title }) }, 200);
   })
   .get("/:planId/dashboard", async (c) => {
     const decodedUser = requireUser(c);

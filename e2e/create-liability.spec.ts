@@ -271,7 +271,7 @@ test.describe("create liability", () => {
     });
     await submit(page);
 
-    await expect(page.getByText(CREATE_ERROR)).toBeVisible();
+    await expect(page.getByText(/Liability limit of 20/)).toBeVisible();
     await expect(liabilityRows(page)).toHaveCount(20);
 
     // The UI hides the real reason, so also check the server response.

@@ -108,7 +108,7 @@ export const useUpdateCurrentPlanMutation = (
         queryKey: ["users"],
       });
       queryClient.invalidateQueries({
-        queryKey: ["plan", _data.user.currentPlan.toString()],
+        queryKey: ["plan", _data.user.currentPlan],
       });
       queryClient.invalidateQueries({
         queryKey: ["incomes", _data.user.currentPlan],
@@ -136,8 +136,7 @@ async function resetPassword(args: ResetPasswordArgs) {
   );
   if (!res.ok) {
     let errorMessage =
-      "There was an issue updating your plan :( We'll look into it ASAP!";
-    console.log(args);
+      "There was an issue requesting your password reset :( We'll look into it ASAP!";
     try {
     } catch (error) {
       console.log(error);

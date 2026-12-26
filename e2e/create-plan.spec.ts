@@ -8,8 +8,7 @@ import {
   uniquePlanTitle,
 } from "./fixtures";
 
-// The server's HTTPException responses are plain text, so the client can't
-// parse a message out of them and falls back to this generic one.
+// Shown when the server's error response has no message, e.g. failed validation.
 const CREATE_ERROR = /issue creating your plan/;
 
 const titleInput = (page: Page) => page.getByLabel("Financial plan name");
@@ -142,9 +141,9 @@ test.describe("create plan", () => {
     const title = uniquePlanTitle();
     await openCreatePlanModal(page);
     await submitPlan(page, title);
-    await expect(page.getByText(CREATE_ERROR)).toBeVisible();
+    await expect(page.getByText(/Plan limit of 20/)).toBeVisible();
 
-    // The UI hides the real reason, so also check the server response.
+    // Also check the server's status code.
     const res = await createPlanViaApi(request, token, title);
     expect(res.status()).toBe(400);
     expect(await res.text()).toContain("Plan limit of 20");

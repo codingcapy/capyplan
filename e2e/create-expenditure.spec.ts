@@ -11,9 +11,7 @@ import {
   uniqueUser,
 } from "./fixtures";
 
-// The server's HTTPException responses are plain text, so the client can't
-// parse a message out of them and falls back to this generic one.
-const CREATE_ERROR = /issue creating your expenditure/;
+const CREATE_ERROR = /Expenditure limit of 20/;
 
 const nameInput = (page: Page) =>
   page.getByLabel("Expenditure name", { exact: true });
@@ -212,7 +210,7 @@ test.describe("create expenditure", () => {
     await expect(amountInput(page)).toBeVisible();
     await expect(expenditureRows(page)).toHaveCount(20);
 
-    // The UI hides the real reason, so also check the server response.
+    // Also check the server's status code.
     const res = await createExpenditureViaApi(request, token, planId, 100);
     expect(res.status()).toBe(400);
     expect(await res.text()).toContain("Expenditure limit of 20");

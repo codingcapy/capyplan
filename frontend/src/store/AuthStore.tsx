@@ -16,7 +16,7 @@ const useAuthStore = create<{
   setUser: (args: SafeUser) => void;
   clearAuth: () => void;
   logoutService: () => void;
-  loginService: (email: string, password: string) => void;
+  loginService: (email: string, password: string) => Promise<boolean>;
   restoreSession: () => Promise<void>;
 }>((set, get) => ({
   user: null,
@@ -46,13 +46,14 @@ const useAuthStore = create<{
       if (res.data.result?.user && res.data.result?.token) {
         setSession(res.data.result.token);
         set({ user: res.data.result.user, authLoading: false });
-      } else {
-        set({ authLoading: false, user: null });
+        return true;
       }
+      set({ authLoading: false, user: null });
     } catch (err) {
       console.log(err);
       set({ authLoading: false });
     }
+    return false;
   },
   restoreSession: async () => {
     const result = await refreshSession();

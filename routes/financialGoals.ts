@@ -2,11 +2,16 @@ import { zValidator } from "@hono/zod-validator";
 import { createInsertSchema, createUpdateSchema } from "drizzle-zod";
 import { Hono } from "hono";
 import { financialGoals as financialGoalsTable } from "../schemas/financialGoals";
-import { assertIsParsableInt, requireUser } from "./plans";
+import {
+  assertIsParsableInt,
+  idSchema,
+  ownedPlanIds,
+  requireUser,
+} from "./plans";
 import { mightFail } from "might-fail";
 import { db } from "../db";
 import { plans as plansTable } from "../schemas/plans";
-import { and, count, eq, getTableColumns } from "drizzle-orm";
+import { and, count, eq, getTableColumns, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import z from "zod";
 
@@ -18,53 +23,51 @@ const createFinancialGoalSchema = createInsertSchema(financialGoalsTable, {
 });
 
 const deleteFinancialGoalSchema = z.object({
-  financialGoalId: z.number(),
+  financialGoalId: idSchema,
 });
 
 export const financialGoalsRouter = new Hono()
   .post("/", zValidator("json", createFinancialGoalSchema), async (c) => {
     const decodedUser = requireUser(c);
     const insertValues = c.req.valid("json");
-    const { result: planCheck, error: planCheckError } = await mightFail(
-      db
-        .select({
-          financialGoalCount: count(financialGoalsTable.financialGoalId),
-        })
-        .from(plansTable)
-        .leftJoin(
-          financialGoalsTable,
-          eq(financialGoalsTable.planId, plansTable.planId),
-        )
-        .where(
-          and(
-            eq(plansTable.planId, insertValues.planId),
-            eq(plansTable.userId, decodedUser.id),
-          ),
-        )
-        .groupBy(plansTable.planId),
+    const { result, error } = await mightFail(
+      db.transaction(async (tx) => {
+        const [plan] = await tx
+          .select({ planId: plansTable.planId })
+          .from(plansTable)
+          .where(
+            and(
+              eq(plansTable.planId, insertValues.planId),
+              eq(plansTable.userId, decodedUser.id),
+            ),
+          )
+          .for("update");
+        if (!plan) return { kind: "unauthorized" as const };
+        const [countRow] = await tx
+          .select({ n: count() })
+          .from(financialGoalsTable)
+          .where(eq(financialGoalsTable.planId, plan.planId));
+        if ((countRow?.n ?? 0) >= 20) return { kind: "limit" as const };
+        const [financialGoal] = await tx
+          .insert(financialGoalsTable)
+          .values(insertValues)
+          .returning();
+        if (!financialGoal) throw new Error("Insert returned no row");
+        return { kind: "ok" as const, financialGoal };
+      }),
     );
-    if (planCheckError)
-      throw new HTTPException(500, { message: "Plan lookup failed" });
-    if (planCheck.length === 0)
+    if (error)
+      throw new HTTPException(500, {
+        message: "Error while creating financial goal",
+        cause: error,
+      });
+    if (result.kind === "unauthorized")
       throw new HTTPException(401, { message: "Unauthorized" });
-    if ((planCheck[0]?.financialGoalCount ?? 0) >= 20)
+    if (result.kind === "limit")
       throw new HTTPException(400, {
         message: "Financial goal limit of 20 reached for this plan",
       });
-    const {
-      error: financialGoalInsertError,
-      result: financialGoalInsertResult,
-    } = await mightFail(
-      db.insert(financialGoalsTable).values(insertValues).returning(),
-    );
-    if (financialGoalInsertError) {
-      console.log("Error while creating financial goal");
-      throw new HTTPException(500, {
-        message: "Error while creating financial goal",
-        cause: financialGoalInsertError,
-      });
-    }
-    return c.json({ financialGoal: financialGoalInsertResult[0] }, 200);
+    return c.json({ financialGoal: result.financialGoal }, 200);
   })
   .get("/:planId", async (c) => {
     const { planId: planIdString } = c.req.param();
@@ -96,91 +99,51 @@ export const financialGoalsRouter = new Hono()
   .post("/delete", zValidator("json", deleteFinancialGoalSchema), async (c) => {
     const decodedUser = requireUser(c);
     const deleteValues = c.req.valid("json");
-    const { result: ownershipCheck, error: ownershipCheckError } =
-      await mightFail(
-        db
-          .select()
-          .from(financialGoalsTable)
-          .innerJoin(
-            plansTable,
-            eq(financialGoalsTable.planId, plansTable.planId),
-          )
-          .where(
-            and(
-              eq(
-                financialGoalsTable.financialGoalId,
-                deleteValues.financialGoalId,
-              ),
-              eq(plansTable.userId, decodedUser.id),
-            ),
-          ),
-      );
-    if (ownershipCheckError)
-      throw new HTTPException(500, { message: "Ownership check failed" });
-    if (ownershipCheck.length === 0)
-      throw new HTTPException(401, { message: "Unauthorized" });
-    const {
-      error: financialGoalDeleteError,
-      result: financialGoalDeleteResult,
-    } = await mightFail(
+    const { result, error } = await mightFail(
       db
         .delete(financialGoalsTable)
         .where(
-          eq(financialGoalsTable.financialGoalId, deleteValues.financialGoalId),
+          and(
+            eq(
+              financialGoalsTable.financialGoalId,
+              deleteValues.financialGoalId,
+            ),
+            inArray(financialGoalsTable.planId, ownedPlanIds(decodedUser.id)),
+          ),
         )
         .returning(),
     );
-    if (financialGoalDeleteError) {
-      console.log("Error while deleting financial goal");
+    if (error)
       throw new HTTPException(500, {
         message: "Error while deleting financial goal",
-        cause: financialGoalDeleteError,
+        cause: error,
       });
-    }
-    return c.json({ financialGoal: financialGoalDeleteResult[0] }, 200);
+    if (!result[0]) throw new HTTPException(401, { message: "Unauthorized" });
+    return c.json({ financialGoal: result[0] }, 200);
   })
   .post(
     "/update",
     zValidator(
       "json",
       createUpdateSchema(financialGoalsTable, {
-        targetDate: z.coerce.date(),
+        targetDate: z.coerce.date().optional(),
       })
         .omit({ financialGoalId: true })
         .extend({
-          financialGoalId: z.number(),
+          financialGoalId: idSchema,
         }),
     ),
     async (c) => {
       const decodedUser = requireUser(c);
       const updateValues = c.req.valid("json");
-      const { result: ownershipCheck, error: ownershipCheckError } =
-        await mightFail(
-          db
-            .select()
-            .from(financialGoalsTable)
-            .innerJoin(
-              plansTable,
-              eq(financialGoalsTable.planId, plansTable.planId),
-            )
-            .where(
-              and(
-                eq(
-                  financialGoalsTable.financialGoalId,
-                  updateValues.financialGoalId,
-                ),
-                eq(plansTable.userId, decodedUser.id),
-              ),
-            ),
-        );
-      if (ownershipCheckError)
-        throw new HTTPException(500, { message: "Ownership check failed" });
-      if (ownershipCheck.length === 0)
-        throw new HTTPException(401, { message: "Unauthorized" });
-      const {
-        error: financialGoalUpdateError,
-        result: financialGoalUpdateResult,
-      } = await mightFail(
+      if (
+        updateValues.name === undefined &&
+        updateValues.amount === undefined &&
+        updateValues.targetDate === undefined
+      ) {
+        throw new HTTPException(400, { message: "No fields to update" });
+      }
+      const { result, error } = await mightFail(
         db
           .update(financialGoalsTable)
           .set({
@@ -189,20 +152,22 @@ export const financialGoalsRouter = new Hono()
             targetDate: updateValues.targetDate,
           })
           .where(
-            eq(
-              financialGoalsTable.financialGoalId,
-              updateValues.financialGoalId,
+            and(
+              eq(
+                financialGoalsTable.financialGoalId,
+                updateValues.financialGoalId,
+              ),
+              inArray(financialGoalsTable.planId, ownedPlanIds(decodedUser.id)),
             ),
           )
           .returning(),
       );
-      if (financialGoalUpdateError) {
-        console.log("Error while updating financial goal");
+      if (error)
         throw new HTTPException(500, {
           message: "Error while updating financial goal",
-          cause: financialGoalUpdateError,
+          cause: error,
         });
-      }
-      return c.json({ financialGoal: financialGoalUpdateResult[0] }, 200);
+      if (!result[0]) throw new HTTPException(401, { message: "Unauthorized" });
+      return c.json({ financialGoal: result[0] }, 200);
     },
   );

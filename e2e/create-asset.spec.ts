@@ -236,7 +236,7 @@ test.describe("create asset", () => {
     await fillForm(page, { name: "One too many", value: "100", roi: "0" });
     await submit(page);
 
-    await expect(page.getByText(CREATE_ERROR)).toBeVisible();
+    await expect(page.getByText(/Asset limit of 20/)).toBeVisible();
     await expect(valueInput(page)).toBeVisible();
     await expect(assetRows(page)).toHaveCount(20);
 

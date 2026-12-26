@@ -14,4 +14,7 @@ export const pool = new Pool({
   options: "-c statement_timeout=5000",
 });
 
+// Without a listener, a dropped idle connection crashes the process
+pool.on("error", (err) => console.error("[db] idle client error", err));
+
 export const db = drizzle(pool);
